@@ -1,0 +1,47 @@
+{
+  "name": "PROJECT",
+  "image": "mcr.microsoft.com/devcontainers/base:ubuntu",
+  "workspaceMount": "source=${localWorkspaceFolder}/..,target=/workspaces/PROJECT,type=bind",
+  "workspaceFolder": "/workspaces/PROJECT/main",
+  "postCreateCommand": "sudo mkdir -p /home/vscode/.claude /home/vscode/.codex /home/vscode/.qwen /home/vscode/.gemini /home/vscode/.local/state/agent-pipeline /home/vscode/.config/agent-pipeline && sudo chown -R vscode:vscode /home/vscode/.local /home/vscode/.config /home/vscode/.claude /home/vscode/.codex /home/vscode/.qwen /home/vscode/.gemini /home/vscode/.local/state/agent-pipeline /home/vscode/.config/agent-pipeline && pipx install git+https://github.com/jkeaney/agents-agent.git@v2.0.0 && npm install -g @openai/codex @qwen-code/qwen-code && curl -fsSL https://antigravity.google/cli/install.sh | bash && echo '[ -f \"$AP_CONFIG_HOME/keys.env\" ] && set -a && . \"$AP_CONFIG_HOME/keys.env\" && set +a' | tee -a ~/.bashrc ~/.zshenv >/dev/null",
+  "customizations": {
+    "vscode": {
+      "extensions": [
+        "anthropic.claude-code",
+        "openai.chatgpt"
+      ]
+    }
+  },
+  "features": {
+    "ghcr.io/devcontainers/features/python:1": {
+      "version": "3.12"
+    },
+    "ghcr.io/devcontainers/features/node:1": {
+      "version": "24"
+    },
+    "ghcr.io/anthropics/devcontainer-features/claude-code:1": {}
+  },
+  "mounts": [
+    "source=claude-config,target=/home/vscode/.claude,type=volume",
+    "source=codex-config,target=/home/vscode/.codex,type=volume",
+    "source=qwen-config,target=/home/vscode/.qwen,type=volume",
+    "source=gemini-config,target=/home/vscode/.gemini,type=volume",
+    "source=ap-state,target=/home/vscode/.local/state/agent-pipeline,type=volume",
+    "source=ap-config,target=/home/vscode/.config/agent-pipeline,type=volume"
+  ],
+  "containerEnv": {
+    "CLAUDE_CONFIG_DIR": "/home/vscode/.claude",
+    "CODEX_HOME": "/home/vscode/.codex",
+    "AP_STATE_HOME": "/home/vscode/.local/state/agent-pipeline",
+    "AP_CONFIG_HOME": "/home/vscode/.config/agent-pipeline",
+    "AP_WORKTREE_ROOT": "/workspaces/PROJECT/worktrees",
+    "AP_CODEX_SANDBOX": "danger-full-access"
+  },
+  "init": true,
+  "runArgs": [
+    "--cpus=3",
+    "--name=PROJECT",
+    "--memory=3g",
+    "--hostname=PROJECT-dev"
+  ]
+}

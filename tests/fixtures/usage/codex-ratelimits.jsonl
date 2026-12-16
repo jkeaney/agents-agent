@@ -1,0 +1,2 @@
+{"jsonrpc": "2.0", "id": 1, "result": {"userAgent": "codex-cli/0.0.0"}}
+{"jsonrpc": "2.0", "id": 2, "result": {"rateLimitsByLimitId": {"codex": {"primary": {"usedPercent": 0, "windowDurationMins": 300, "resetsAt": 1764450000}, "secondary": {"usedPercent": 93, "windowDurationMins": 10080, "resetsAt": 1764968400}}}}}

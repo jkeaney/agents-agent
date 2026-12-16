@@ -1,0 +1,31 @@
+# agent-pipeline project config (.agent-pipeline.toml)
+
+[project]
+trunk = "main"
+gate = "python3 tools/run_tests.py --budget 120"
+never_send = []
+
+[limits]
+max_parallel = 5
+
+[accounts]
+enabled = ["qwen", "claude", "codex", "agy", "claude-kimi"]
+keep_env = []
+
+[models]
+enabled = ["gemini-4-carbon"]
+
+[quota.claude]
+reserve_for_orchestrator = true
+
+[quota.claude-kimi]
+limits = { "5h" = 318 }
+
+[profiles.kimi]
+base_url = "https://api.kimi.com/coding/"
+key_env = "KIMI_API_KEY"
+key_as = "ANTHROPIC_API_KEY"
+model = "kimi-for-coding"
+max_concurrent = 1
+reader = "kimi"
+signals = { quota = '(?i)you.ve reached your 5-hour usage limit|weekly \(7-day\)|monthly usage limit', busy = '(?i)concurrent request limit|engine is currently overloaded' }

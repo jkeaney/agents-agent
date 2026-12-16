@@ -1,0 +1,657 @@
+# Shipped model catalogue.
+# Override per model key, field by field, in $AP_CONFIG_HOME/models.toml
+# (else ~/.config/agent-pipeline/models.toml). Load order (later wins):
+# this file -> <state home>/models.refreshed.toml -> user models.toml.
+#
+# `cost`: flat / plan / subscription / included (non-metered) or api (metered).
+# `price`: USD per million tokens (input, output, cache_read, cache_write).
+# `usage_groups`: quota pools drawn on (empty = whole-account windows).
+# `enabled = false` keeps a model out of routing unless enabled by project config.
+# `offered = false` means the provider no longer offers the model.
+
+# flagship (Alibaba's qwen4-max announcement); verified on the Qwen subscription (2026-12-09)
+[models."qwen4-max"]
+executor = "qwen"
+model_id = "qwen4-max"
+# price cited 2026-11-22: https://www.alibabacloud.com/help/en/model-studio/model-pricing
+price = { input = 1.50, output = 4.50, cache_read = 0.075 }
+price_source = "cited"
+price_fetched = "2026-11-22"
+efforts = []
+default_effort = "default"
+account = "qwen"
+context_k = 1000
+cost = "flat"
+tags = { purpose = ["frontier", "coding"] }
+
+# strong max-size model of the previous generation
+[models."qwen3.8-max"]
+executor = "qwen"
+model_id = "qwen3.8-max"
+# No list price is published. The router estimates from the tier.
+efforts = []
+default_effort = "default"
+account = "qwen"
+context_k = 1000
+cost = "flat"
+tags = { purpose = ["coding"] }
+
+# fast flash-size model
+[models."qwen3.8-flash"]
+executor = "qwen"
+model_id = "qwen3.8-flash"
+# No list price is published. The router estimates from the tier.
+efforts = []
+default_effort = "default"
+account = "qwen"
+context_k = 1000
+cost = "flat"
+tags = { purpose = ["fast", "cheap"] }
+
+# agy defaults keep the catalogue's existing model-id suffixes.
+# https://antigravity.google/docs/models
+# flagship
+[models."gemini-4-neon"]
+executor = "agy"
+model_id = "gemini-4-neon-high"
+efforts = ["low", "medium", "high", "xhigh"]
+default_effort = "high"
+account = "agy"
+usage_groups = ["gemini"]
+context_k = 512
+cost = "plan"
+price = { input = 3, output = 15, cache_read = 0.15 }
+price_source = "models.dev"
+price_fetched = "2026-11-21"
+tags = { purpose = ["frontier", "coding"] }
+
+# agy listing (`agy models`, 2026-12-15): new, no xhigh. Default high follows the
+# agy rule (model-id suffix, else first effort). The listing gives no context window;
+# context_k = 1000 copies the gemini-4 hydrogen/argon rows. No list price is given.
+[models."gemini-4-carbon"]
+executor = "agy"
+model_id = "gemini-4-carbon-high"
+efforts = ["low", "medium", "high"]
+default_effort = "high"
+account = "agy"
+usage_groups = ["gemini"]
+context_k = 1000
+cost = "plan"
+
+# frontier reasoning
+[models."gemini-4-argon"]
+executor = "agy"
+model_id = "gemini-4-argon-high"
+offered = false
+aliases = ["gemini-4-argon-medium"]
+efforts = ["low", "medium", "high"]
+default_effort = "high"
+account = "agy"
+usage_groups = ["gemini-4-argon"]
+context_k = 1000
+cost = "plan"
+price = { input = 2, output = 10, cache_read = 0.1 }
+price_source = "models.dev"
+price_fetched = "2026-11-21"
+tags = { purpose = ["frontier"] }
+
+# fast, lightweight
+[models."gemini-4-hydrogen"]
+executor = "agy"
+model_id = "gemini-4-hydrogen-medium"
+efforts = ["low", "medium", "high", "xhigh"]
+default_effort = "medium"
+account = "agy"
+usage_groups = ["gemini"]
+context_k = 1000
+cost = "plan"
+price = { input = 1.5, output = 7.5, cache_read = 0.075 }
+price_source = "models.dev"
+price_fetched = "2026-11-21"
+tags = { purpose = ["fast", "cheap"] }
+
+# fast flash-size model of the previous generation
+[models."gemini-3.8-flash"]
+executor = "agy"
+model_id = "gemini-3.8-flash-medium"
+offered = false
+takes_effort_flag = false
+efforts = ["low", "medium", "high"]
+default_effort = "medium"
+account = "agy"
+usage_groups = ["gemini"]
+context_k = 1000
+cost = "plan"
+price = { input = 0.75, output = 3.75, cache_read = 0.075 }
+price_source = "models.dev"
+price_fetched = "2026-11-21"
+tags = { purpose = ["fast", "cheap"] }
+
+# Claude effort defaults follow https://code.claude.com/docs/en/model-config.
+# The CLI accepts the five levels and can fall back on older models.
+# Anthropic's most capable model. OPT-IN: bills usage credits, never a routing candidate unless the project allows it
+[models.fable]
+executor = "claude"
+model_id = "fable"
+efforts = ["low", "medium", "high", "xhigh", "max"]
+default_effort = "medium"
+account = "claude"
+usage_groups = ["fable"]
+context_k = 1000
+cost = "api"
+price = { input = 8, output = 40, cache_read = 0.2, cache_write = 10 }
+price_source = "models.dev"
+price_fetched = "2026-11-21"
+tags = { purpose = ["frontier"] }
+
+# most capable generally available Claude model
+[models.opus]
+executor = "claude"
+model_id = "opus"
+reported_as = ["claude-opus-5-5"]   # the full name a session transcript reports
+efforts = ["low", "medium", "high", "xhigh", "max"]
+default_effort = "medium"
+account = "claude"
+usage_groups = ["opus"]
+context_k = 1000
+cost = "plan"
+price = { input = 4, output = 20, cache_read = 0.2, cache_write = 5 }
+price_source = "models.dev"
+price_fetched = "2026-11-21"
+tags = { purpose = ["frontier", "coding"] }
+
+# strong everyday balance of speed and intelligence
+[models.sonnet]
+executor = "claude"
+model_id = "sonnet"
+reported_as = ["claude-sonnet-5-5"]   # the full name a session transcript reports
+efforts = ["low", "medium", "high", "xhigh", "max"]
+default_effort = "medium"
+account = "claude"
+usage_groups = ["sonnet"]
+context_k = 1000
+cost = "plan"
+price = { input = 2, output = 10, cache_read = 0.1, cache_write = 2.5 }
+price_source = "models.dev"
+price_fetched = "2026-11-21"
+tags = { purpose = ["coding"] }
+
+# fastest Claude model
+[models.haiku]
+executor = "claude"
+model_id = "haiku"
+efforts = ["low", "medium", "high", "xhigh", "max"]
+default_effort = "medium"
+account = "claude"
+usage_groups = ["haiku"]
+context_k = 1000
+cost = "plan"
+price = { input = 0.1, output = 0.5, cache_read = 0.01, cache_write = 0.125 }
+price_source = "models.dev"
+price_fetched = "2026-11-21"
+tags = { purpose = ["fast", "cheap"] }
+
+# released 2026-09-01; Most capable for your hardest and longest-running tasks. OPT-IN: bills usage credits, never a routing candidate unless the project allows it
+[models."fable-5.1"]
+executor = "claude"
+model_id = "claude-fable-5-1"
+efforts = ["low", "medium", "high", "xhigh", "max"]
+default_effort = "high"
+account = "claude"
+usage_groups = ["fable"]
+context_k = 1000
+cost = "api"
+enabled = false
+price = { input = 10, output = 50, cache_read = 0.25, cache_write = 12.5 }
+price_source = "models.dev"
+price_fetched = "2026-11-21"
+tags = { purpose = ["frontier"] }
+
+
+# released 2026-06-07; Most capable for your hardest and longest-running tasks. OPT-IN: bills usage credits, never a routing candidate unless the project allows it
+[models."fable-5"]
+executor = "claude"
+model_id = "claude-fable-5"
+efforts = ["low", "medium", "high", "xhigh", "max"]
+default_effort = "high"
+account = "claude"
+usage_groups = ["fable"]
+context_k = 1000
+cost = "api"
+enabled = false
+price = { input = 10, output = 50, cache_read = 1, cache_write = 12.5 }
+price_source = "models.dev"
+price_fetched = "2026-11-21"
+tags = { purpose = ["frontier"] }
+
+
+# released 2026-07-24; Best for everyday, complex tasks
+[models."opus-5"]
+executor = "claude"
+model_id = "claude-opus-5"
+efforts = ["low", "medium", "high", "xhigh", "max"]
+default_effort = "high"
+account = "claude"
+usage_groups = ["opus"]
+context_k = 1000
+cost = "plan"
+enabled = false
+price = { input = 5, output = 25, cache_read = 0.5, cache_write = 6.25 }
+price_source = "models.dev"
+price_fetched = "2026-11-21"
+tags = { purpose = ["frontier", "coding"] }
+
+
+# released 2026-05-28; Best for everyday, complex tasks
+[models."opus-4.8"]
+executor = "claude"
+model_id = "claude-opus-4-8"
+efforts = ["low", "medium", "high", "xhigh", "max"]
+default_effort = "high"
+account = "claude"
+usage_groups = ["opus"]
+context_k = 1000
+cost = "plan"
+enabled = false
+price = { input = 5, output = 25, cache_read = 0.5, cache_write = 6.25 }
+price_source = "models.dev"
+price_fetched = "2026-11-21"
+tags = { purpose = ["frontier", "coding"] }
+
+
+# released 2026-04-14; Best for everyday, complex tasks
+[models."opus-4.7"]
+executor = "claude"
+model_id = "claude-opus-4-7"
+efforts = ["low", "medium", "high", "xhigh", "max"]
+default_effort = "xhigh"
+account = "claude"
+usage_groups = ["opus"]
+context_k = 1000
+cost = "plan"
+enabled = false
+price = { input = 5, output = 25, cache_read = 0.5, cache_write = 6.25 }
+price_source = "models.dev"
+price_fetched = "2026-11-21"
+tags = { purpose = ["frontier", "coding"] }
+
+
+# released 2026-02-04; Best for everyday, complex tasks
+[models."opus-4.6"]
+executor = "claude"
+model_id = "claude-opus-4-6"
+efforts = ["low", "medium", "high", "xhigh", "max"]
+default_effort = "high"
+account = "claude"
+usage_groups = ["opus"]
+context_k = 1000
+cost = "plan"
+enabled = false
+price = { input = 5, output = 25, cache_read = 0.5, cache_write = 6.25 }
+price_source = "models.dev"
+price_fetched = "2026-11-21"
+tags = { purpose = ["frontier", "coding"] }
+
+
+# released 2026-06-29; Efficient for routine tasks
+[models."sonnet-5"]
+executor = "claude"
+model_id = "claude-sonnet-5"
+efforts = ["low", "medium", "high", "xhigh", "max"]
+default_effort = "high"
+account = "claude"
+usage_groups = ["sonnet"]
+context_k = 1000
+cost = "plan"
+enabled = false
+price = { input = 2, output = 10, cache_read = 0.2, cache_write = 2.5 }
+price_source = "models.dev"
+price_fetched = "2026-11-21"
+tags = { purpose = ["coding"] }
+
+
+# released 2026-02-17; Efficient for routine tasks
+[models."sonnet-4.6"]
+executor = "claude"
+model_id = "claude-sonnet-4-6"
+efforts = ["low", "medium", "high", "xhigh", "max"]
+default_effort = "high"
+account = "claude"
+usage_groups = ["sonnet"]
+context_k = 1000
+cost = "plan"
+enabled = false
+price = { input = 3, output = 15, cache_read = 0.3, cache_write = 3.75 }
+price_source = "models.dev"
+price_fetched = "2026-11-21"
+tags = { purpose = ["coding"] }
+
+
+# released 2025-10-15; Fastest for quick answers
+[models."haiku-4.5"]
+executor = "claude"
+model_id = "claude-haiku-4-5"
+efforts = ["low", "medium", "high", "xhigh", "max"]
+default_effort = "high" # documented-only fallback
+account = "claude"
+usage_groups = ["haiku"]
+context_k = 1000
+cost = "plan"
+enabled = false
+price = { input = 1, output = 5, cache_read = 0.1, cache_write = 1.25 }
+price_source = "models.dev"
+price_fetched = "2026-11-21"
+tags = { purpose = ["fast", "cheap"] }
+
+
+# Full-name Claude rows listed by models.dev on 2026-12-15 (may lag). Efforts and
+# default effort copy the sibling of the same family. No list price is cited, so none
+# is set. enabled = false: the family alias rows (fable, opus, sonnet, haiku) already
+# route the current flagship; these full names would double the router's candidates.
+[models."claude-fable-5-2"]
+executor = "claude"
+model_id = "claude-fable-5-2"
+efforts = ["low", "medium", "high", "xhigh", "max"]
+default_effort = "high"
+account = "claude"
+usage_groups = ["fable"]
+context_k = 1000
+cost = "api"
+enabled = false
+# No list price is published. The router estimates from the tier.
+tags = { purpose = ["frontier"] }
+
+[models."claude-haiku-5-5"]
+executor = "claude"
+model_id = "claude-haiku-5-5"
+efforts = ["low", "medium", "high", "xhigh", "max"]
+default_effort = "high"
+account = "claude"
+usage_groups = ["haiku"]
+context_k = 1000
+cost = "plan"
+enabled = false
+# No list price is published. The router estimates from the tier.
+tags = { purpose = ["fast", "cheap"] }
+
+# Older Opus generation listed by models.dev on 2026-12-15 (may lag).
+[models."claude-opus-4-5"]
+executor = "claude"
+model_id = "claude-opus-4-5"
+efforts = ["low", "medium", "high", "xhigh", "max"]
+default_effort = "high"
+account = "claude"
+usage_groups = ["opus"]
+context_k = 1000
+cost = "plan"
+enabled = false
+# No list price is published. The router estimates from the tier.
+tags = { purpose = ["frontier", "coding"] }
+
+[models."claude-opus-4-5-20251101"]
+executor = "claude"
+model_id = "claude-opus-4-5-20251101"
+efforts = ["low", "medium", "high", "xhigh", "max"]
+default_effort = "high"
+account = "claude"
+usage_groups = ["opus"]
+context_k = 1000
+cost = "plan"
+enabled = false
+# No list price is published. The router estimates from the tier.
+tags = { purpose = ["frontier", "coding"] }
+
+# Codex effort levels and defaults come from `codex debug models --bundled`.
+# OpenAI's most capable coding model; 272K default context
+[models."gpt-6.2-astra"]
+executor = "codex"
+model_id = "gpt-6.2-astra"
+efforts = ["low", "medium", "high", "xhigh", "max", "ultra"]
+default_effort = "low"
+account = "codex"
+context_k = 272
+cost = "plan"
+price = { input = 8, output = 40, cache_read = 0.4, cache_write = 10 }
+price_source = "models.dev"
+price_fetched = "2026-11-21"
+tags = { purpose = ["frontier", "coding"] }
+
+# Codex 6.3 astra (listed by `codex debug models`, 2026-12-15); 272K default context.
+# No list price is published. The router estimates from the tier.
+[models."gpt-6.3-astra"]
+executor = "codex"
+model_id = "gpt-6.3-astra"
+efforts = ["low", "medium", "high", "xhigh", "max", "ultra", "persistent"]
+default_effort = "low"
+account = "codex"
+context_k = 272
+cost = "plan"
+tags = { purpose = ["frontier", "coding"] }
+
+# the fast everyday model; 500K default context
+[models."gpt-6.2-sol"]
+executor = "codex"
+model_id = "gpt-6.2-sol"
+efforts = ["low", "medium", "high", "xhigh", "max", "ultra"]
+default_effort = "low"
+account = "codex"
+context_k = 500
+cost = "plan"
+price = { input = 2, output = 10, cache_read = 0.1, cache_write = 2.5 }
+price_source = "models.dev"
+price_fetched = "2026-11-21"
+tags = { purpose = ["coding", "fast"] }
+
+# fast model of the previous generation; 500K default context
+[models."gpt-6.1-terra"]
+executor = "codex"
+model_id = "gpt-6.1-terra"
+efforts = ["low", "medium", "high", "xhigh", "max", "ultra"]
+default_effort = "low"
+account = "codex"
+context_k = 500
+cost = "plan"
+price = { input = 1, output = 5, cache_read = 0.05, cache_write = 1.25 }
+price_source = "models.dev"
+price_fetched = "2026-11-21"
+tags = { purpose = ["coding", "fast"] }
+
+# fastest, lightest Codex model; 272K default context
+[models."gpt-6-luna"]
+executor = "codex"
+model_id = "gpt-6-luna"
+efforts = ["low", "medium", "high", "xhigh", "max"]
+default_effort = "medium"
+account = "codex"
+context_k = 272
+cost = "plan"
+price = { input = 0.1, output = 0.5, cache_read = 0.01, cache_write = 0.125 }
+price_source = "models.dev"
+price_fetched = "2026-11-21"
+tags = { purpose = ["fast", "cheap"] }
+
+# Previous generation model for coding and everyday work; 500K default context
+[models."gpt-6.1-sol"]
+executor = "codex"
+model_id = "gpt-6.1-sol"
+efforts = ["low", "medium", "high", "xhigh", "max", "ultra"]
+default_effort = "low"
+account = "codex"
+context_k = 500
+cost = "plan"
+enabled = false
+price = { input = 2, output = 10, cache_read = 0.1, cache_write = 2.5 }
+price_source = "models.dev"
+price_fetched = "2026-11-21"
+tags = { purpose = ["coding"] }
+
+# Previous generation model for complex coding and professional work; 272K default context
+[models."gpt-6-astra"]
+executor = "codex"
+model_id = "gpt-6-astra"
+efforts = ["low", "medium", "high", "xhigh", "max", "ultra"]
+default_effort = "low"
+account = "codex"
+context_k = 272
+cost = "plan"
+enabled = false
+price = { input = 10, output = 50, cache_read = 1, cache_write = 12.5 }
+price_source = "models.dev"
+price_fetched = "2026-11-21"
+tags = { purpose = ["coding", "agentic"] }
+
+# Legacy model for coding and everyday work; 272K default context
+[models."gpt-6-sol"]
+executor = "codex"
+model_id = "gpt-6-sol"
+efforts = ["low", "medium", "high", "xhigh", "max", "ultra"]
+default_effort = "medium"
+account = "codex"
+context_k = 272
+cost = "plan"
+enabled = false
+price = { input = 2, output = 10, cache_read = 0.2, cache_write = 2.5 }
+price_source = "models.dev"
+price_fetched = "2026-11-21"
+tags = { purpose = ["coding"] }
+
+# Legacy model for coding and everyday work; 272K default context
+[models."gpt-5.6-sol"]
+executor = "codex"
+model_id = "gpt-5.6-sol"
+offered = false
+efforts = ["low", "medium", "high", "xhigh", "max", "ultra"]
+default_effort = "low"
+account = "codex"
+context_k = 272
+cost = "plan"
+enabled = false
+price = { input = 4, output = 20, cache_read = 0.4, cache_write = 5 }
+price_source = "models.dev"
+price_fetched = "2026-11-21"
+tags = { purpose = ["coding"] }
+
+# Legacy balanced model for agentic coding; 272K default context
+[models."gpt-5.6-terra"]
+executor = "codex"
+model_id = "gpt-5.6-terra"
+offered = false
+efforts = ["low", "medium", "high", "xhigh", "max", "ultra"]
+default_effort = "medium"
+account = "codex"
+context_k = 272
+cost = "plan"
+enabled = false
+price = { input = 2, output = 12, cache_read = 0.2, cache_write = 2.5 }
+price_source = "models.dev"
+price_fetched = "2026-11-21"
+tags = { purpose = ["agentic"] }
+
+# Legacy fast model for simpler tasks; 272K default context
+[models."gpt-5.6-luna"]
+executor = "codex"
+model_id = "gpt-5.6-luna"
+efforts = ["low", "medium", "high", "xhigh", "max"]
+default_effort = "medium"
+account = "codex"
+context_k = 272
+cost = "plan"
+enabled = false
+price = { input = 0.2, output = 1.2, cache_read = 0.02, cache_write = 0.25 }
+price_source = "models.dev"
+price_fetched = "2026-11-21"
+tags = { purpose = ["fast", "cheap"] }
+
+# Kimi effort levels and defaults use the AP-226 values.
+# https://www.kimi.com/code/docs/en/kimi-code/models.html
+# Kimi flagship; display "K3.1 Pro"; 256K on Plus, 1M on Pro with the [1m] id suffix
+[models."k3.1-pro"]
+executor = "claude-kimi"
+model_id = "k3.1-pro"
+# price cited 2026-11-22: https://www.cloudzero.com/blog/kimi-api-pricing/
+price = { input = 2.00, output = 10.00 }
+price_source = "cited"
+price_fetched = "2026-11-22"
+efforts = ["low", "high", "max"]
+default_effort = "high"
+account = "claude-kimi"
+usage_groups = ["code"]
+context_k = 256
+cost = "plan"
+tags = { purpose = ["frontier", "coding"] }
+
+# High-speed k3.1-pro; display "K3.1 Pro Highspeed 2x Usage Cost"; uses double plan usage; 1M on Pro and above
+[models."k3.1-pro-highspeed"]
+executor = "claude-kimi"
+model_id = "k3.1-pro-highspeed"
+# price cited 2026-11-22: https://www.cloudzero.com/blog/kimi-api-pricing/
+price = { input = 2.00, output = 10.00 }
+price_source = "cited"
+price_fetched = "2026-11-22"
+efforts = ["low", "high", "max"]
+default_effort = "high"
+account = "claude-kimi"
+usage_groups = ["code"]
+context_k = 1000
+cost = "plan"
+tags = { purpose = ["coding", "fast"] }
+
+# Previous Kimi generation; display "K3"; 256K, 1M on Pro and above
+[models.k3]
+executor = "claude-kimi"
+model_id = "k3"
+# price cited 2026-11-22: https://www.cloudzero.com/blog/kimi-api-pricing/
+price = { input = 3.00, output = 15.00, cache_read = 0.30, cache_write = 3.00 }
+price_source = "cited"
+price_fetched = "2026-11-22"
+efforts = ["low", "high", "max"]
+default_effort = "high"
+account = "claude-kimi"
+usage_groups = ["code"]
+context_k = 256
+cost = "plan"
+tags = { purpose = ["coding"] }
+
+# Kimi's coding-plan default; display "K2.8 Preview" (a preview); 1M context
+[models."kimi-for-coding"]
+executor = "claude-kimi"
+model_id = "kimi-for-coding"
+# No list price is published. The router estimates from the tier.
+efforts = ["low", "high", "max"]
+default_effort = "high"
+account = "claude-kimi"
+usage_groups = ["code"]
+context_k = 1000
+cost = "plan"
+tags = { purpose = ["coding"] }
+
+# Display "K2.7 Code Highspeed"; 256K context, no dynamic tools.
+# The vendor docs describe fixed effort for this disabled row; the API metadata is unverified.
+[models."kimi-for-coding-highspeed"]
+executor = "claude-kimi"
+model_id = "kimi-for-coding-highspeed"
+efforts = ["low", "high", "max"]
+default_effort = "high"
+account = "claude-kimi"
+usage_groups = ["code"]
+context_k = 256
+cost = "plan"
+enabled = false
+tags = { purpose = ["fast", "coding"] }
+
+# Display "K3-256k"; 256K context
+[models."k3-256k"]
+executor = "claude-kimi"
+model_id = "k3-256k"
+# price cited 2026-11-22: https://www.cloudzero.com/blog/kimi-api-pricing/
+price = { input = 3.00, output = 15.00, cache_read = 0.30, cache_write = 3.00 }
+price_source = "cited"
+price_fetched = "2026-11-22"
+efforts = ["low", "high", "max"]
+default_effort = "high"
+account = "claude-kimi"
+usage_groups = ["code"]
+context_k = 256
+cost = "plan"
+enabled = false
+tags = { purpose = ["coding"] }

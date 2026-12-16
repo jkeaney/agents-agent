@@ -1,0 +1,281 @@
+# Written by `ap models refresh`; safe to delete. Layered between the shipped catalogue
+# and your own models.toml (yours wins). Do not edit: the next refresh rewrites it.
+
+[models."gemini-4-neon"]
+offered = true
+price = { input = 3, output = 15, cache_read = 0.15 }
+price_source = "models.dev"
+price_fetched = "2026-11-21"
+limits = { context = 1048576, output = 65536 }
+released = "2026-11-18"
+tags = { purpose = ["frontier", "coding"], facts = ["vision", "reasoning", "tools", "long-context", "cost-high"] }
+
+[models."gemini-4-argon"]
+offered = true
+price = { input = 2, output = 10, cache_read = 0.1 }
+price_source = "models.dev"
+price_fetched = "2026-11-21"
+limits = { context = 1048576, output = 32768 }
+released = "2026-10-13"
+tags = { purpose = ["frontier"], facts = ["vision", "reasoning", "tools", "long-context", "cost-high"] }
+
+[models."gemini-4-hydrogen"]
+offered = true
+price = { input = 1.5, output = 7.5, cache_read = 0.075 }
+price_source = "models.dev"
+price_fetched = "2026-11-21"
+limits = { context = 1048576, output = 65536 }
+released = "2026-11-12"
+tags = { purpose = ["fast", "cheap"], facts = ["vision", "reasoning", "tools", "long-context", "cost-mid"] }
+
+[models."gemini-3.8-flash"]
+offered = true
+price = { input = 0.75, output = 3.75, cache_read = 0.075 }
+price_source = "models.dev"
+price_fetched = "2026-11-21"
+limits = { context = 1048576, output = 65536 }
+released = "2026-09-02"
+tags = { purpose = ["fast", "cheap"], facts = ["vision", "reasoning", "tools", "long-context", "cost-low"] }
+
+[models."fable"]
+offered = true
+price = { input = 8, output = 40, cache_read = 0.2, cache_write = 10 }
+price_source = "models.dev"
+price_fetched = "2026-11-21"
+limits = { context = 1000000, output = 128000 }
+released = "2026-11-09"
+tags = { purpose = ["frontier"], facts = ["vision", "reasoning", "tools", "long-context", "cost-high"] }
+
+[models."opus"]
+offered = true
+price = { input = 4, output = 20, cache_read = 0.2, cache_write = 5 }
+price_source = "models.dev"
+price_fetched = "2026-11-21"
+limits = { context = 1000000, output = 128000 }
+released = "2026-09-22"
+tags = { purpose = ["frontier", "coding"], facts = ["vision", "reasoning", "tools", "long-context", "cost-mid"] }
+
+[models."sonnet"]
+offered = true
+price = { input = 2, output = 10, cache_read = 0.1, cache_write = 2.5 }
+price_source = "models.dev"
+price_fetched = "2026-11-21"
+limits = { context = 1000000, output = 128000 }
+released = "2026-09-28"
+tags = { purpose = ["coding"], facts = ["vision", "reasoning", "tools", "long-context", "cost-low"] }
+
+[models."haiku"]
+offered = true
+price = { input = 0.1, output = 0.5, cache_read = 0.01, cache_write = 0.125 }
+price_source = "models.dev"
+price_fetched = "2026-11-21"
+limits = { context = 1000000, output = 128000 }
+released = "2026-10-07"
+tags = { purpose = ["fast", "cheap"], facts = ["vision", "reasoning", "tools", "long-context", "cost-low"] }
+
+[models."fable-5.1"]
+offered = true
+price = { input = 10, output = 50, cache_read = 0.25, cache_write = 12.5 }
+price_source = "models.dev"
+price_fetched = "2026-11-21"
+limits = { context = 1000000, output = 128000 }
+released = "2026-09-01"
+tags = { purpose = ["frontier"], facts = ["vision", "reasoning", "tools", "long-context", "cost-high"] }
+
+[models."fable-5"]
+offered = true
+price = { input = 10, output = 50, cache_read = 1, cache_write = 12.5 }
+price_source = "models.dev"
+price_fetched = "2026-11-21"
+limits = { context = 1000000, output = 128000 }
+released = "2026-06-07"
+tags = { purpose = ["frontier"], facts = ["vision", "reasoning", "tools", "long-context", "cost-high"] }
+
+[models."opus-5"]
+offered = true
+price = { input = 5, output = 25, cache_read = 0.5, cache_write = 6.25 }
+price_source = "models.dev"
+price_fetched = "2026-11-21"
+limits = { context = 1000000, output = 128000 }
+released = "2026-07-24"
+tags = { purpose = ["frontier", "coding"], facts = ["vision", "reasoning", "tools", "long-context", "cost-mid"] }
+
+[models."opus-4.8"]
+offered = true
+price = { input = 5, output = 25, cache_read = 0.5, cache_write = 6.25 }
+price_source = "models.dev"
+price_fetched = "2026-11-21"
+limits = { context = 1000000, output = 128000 }
+released = "2026-05-28"
+tags = { purpose = ["frontier", "coding"], facts = ["vision", "reasoning", "tools", "long-context", "cost-mid"] }
+
+[models."opus-4.7"]
+offered = true
+price = { input = 5, output = 25, cache_read = 0.5, cache_write = 6.25 }
+price_source = "models.dev"
+price_fetched = "2026-11-21"
+limits = { context = 1000000, output = 128000 }
+released = "2026-04-14"
+tags = { purpose = ["frontier", "coding"], facts = ["vision", "reasoning", "tools", "long-context", "cost-high"] }
+
+[models."opus-4.6"]
+offered = true
+price = { input = 5, output = 25, cache_read = 0.5, cache_write = 6.25 }
+price_source = "models.dev"
+price_fetched = "2026-11-21"
+limits = { context = 1000000, output = 128000 }
+released = "2026-02-04"
+tags = { purpose = ["frontier", "coding"], facts = ["vision", "reasoning", "tools", "long-context", "cost-high"] }
+
+[models."sonnet-5"]
+offered = true
+price = { input = 2, output = 10, cache_read = 0.2, cache_write = 2.5 }
+price_source = "models.dev"
+price_fetched = "2026-11-21"
+limits = { context = 1000000, output = 128000 }
+released = "2026-06-29"
+tags = { purpose = ["coding"], facts = ["vision", "reasoning", "tools", "long-context", "cost-low"] }
+
+[models."sonnet-4.6"]
+offered = true
+price = { input = 3, output = 15, cache_read = 0.3, cache_write = 3.75 }
+price_source = "models.dev"
+price_fetched = "2026-11-21"
+limits = { context = 1000000, output = 128000 }
+released = "2026-02-17"
+tags = { purpose = ["coding"], facts = ["vision", "reasoning", "tools", "long-context", "cost-mid"] }
+
+[models."haiku-4.5"]
+offered = true
+price = { input = 1, output = 5, cache_read = 0.1, cache_write = 1.25 }
+price_source = "models.dev"
+price_fetched = "2026-11-21"
+limits = { context = 200000, output = 64000 }
+released = "2025-10-15"
+tags = { purpose = ["fast", "cheap"], facts = ["vision", "reasoning", "tools", "cost-low"] }
+
+[models."gpt-6.2-astra"]
+offered = true
+price = { input = 8, output = 40, cache_read = 0.4, cache_write = 10 }
+price_source = "models.dev"
+price_fetched = "2026-11-21"
+limits = { context = 1050000, output = 128000 }
+released = "2026-11-17"
+tags = { purpose = ["frontier", "coding"], facts = ["vision", "reasoning", "tools", "long-context", "cost-high"] }
+
+[models."gpt-6.2-sol"]
+offered = true
+price = { input = 2, output = 10, cache_read = 0.1, cache_write = 2.5 }
+price_source = "models.dev"
+price_fetched = "2026-11-21"
+limits = { context = 1050000, output = 128000 }
+released = "2026-11-17"
+tags = { purpose = ["coding", "fast"], facts = ["vision", "reasoning", "tools", "long-context", "cost-mid"] }
+
+[models."gpt-6.1-terra"]
+offered = true
+price = { input = 1, output = 5, cache_read = 0.05, cache_write = 1.25 }
+price_source = "models.dev"
+price_fetched = "2026-11-21"
+limits = { context = 1050000, output = 128000 }
+released = "2026-10-26"
+tags = { purpose = ["coding", "fast"], facts = ["vision", "reasoning", "tools", "long-context", "cost-low"] }
+
+[models."gpt-6-luna"]
+offered = true
+price = { input = 0.1, output = 0.5, cache_read = 0.01, cache_write = 0.125 }
+price_source = "models.dev"
+price_fetched = "2026-11-21"
+limits = { context = 1050000, output = 128000 }
+released = "2026-09-22"
+tags = { purpose = ["fast", "cheap"], facts = ["vision", "reasoning", "tools", "long-context", "cost-low"] }
+
+[models."gpt-6.1-sol"]
+offered = true
+price = { input = 2, output = 10, cache_read = 0.1, cache_write = 2.5 }
+price_source = "models.dev"
+price_fetched = "2026-11-21"
+limits = { context = 1050000, output = 128000 }
+released = "2026-09-29"
+tags = { purpose = ["coding"], facts = ["vision", "reasoning", "tools", "long-context", "cost-mid"] }
+
+[models."gpt-6-astra"]
+offered = true
+price = { input = 10, output = 50, cache_read = 1, cache_write = 12.5 }
+price_source = "models.dev"
+price_fetched = "2026-11-21"
+limits = { context = 1050000, output = 128000 }
+released = "2026-09-04"
+tags = { purpose = ["coding", "agentic"], facts = ["vision", "reasoning", "tools", "long-context", "cost-high"] }
+
+[models."gpt-6-sol"]
+offered = true
+price = { input = 2, output = 10, cache_read = 0.2, cache_write = 2.5 }
+price_source = "models.dev"
+price_fetched = "2026-11-21"
+limits = { context = 1050000, output = 128000 }
+released = "2026-09-22"
+tags = { purpose = ["coding"], facts = ["vision", "reasoning", "tools", "long-context", "cost-mid"] }
+
+[models."gpt-5.6-sol"]
+offered = true
+price = { input = 4, output = 20, cache_read = 0.4, cache_write = 5 }
+price_source = "models.dev"
+price_fetched = "2026-11-21"
+limits = { context = 1050000, output = 128000 }
+released = "2026-07-09"
+tags = { purpose = ["coding"], facts = ["vision", "reasoning", "tools", "long-context", "cost-high"] }
+
+[models."gpt-5.6-terra"]
+offered = true
+price = { input = 2, output = 12, cache_read = 0.2, cache_write = 2.5 }
+price_source = "models.dev"
+price_fetched = "2026-11-21"
+limits = { context = 1050000, output = 128000 }
+released = "2026-07-09"
+tags = { purpose = ["agentic"], facts = ["vision", "reasoning", "tools", "long-context", "cost-high"] }
+
+[models."gpt-5.6-luna"]
+offered = true
+price = { input = 0.2, output = 1.2, cache_read = 0.02, cache_write = 0.25 }
+price_source = "models.dev"
+price_fetched = "2026-11-21"
+limits = { context = 1050000, output = 128000 }
+released = "2026-07-09"
+tags = { purpose = ["fast", "cheap"], facts = ["vision", "reasoning", "tools", "long-context", "cost-low"] }
+
+# K3.1 Pro
+[models."k3.1-pro"]
+offered = true
+limits = { context = 262144 }
+tags = { purpose = ["frontier", "coding"], facts = ["vision", "reasoning"] }
+
+# K3.1 Pro Highspeed 2x Usage Cost
+[models."k3.1-pro-highspeed"]
+offered = true
+limits = { context = 1048576 }
+tags = { purpose = ["coding", "fast", "cost-high"], facts = ["vision", "reasoning", "long-context"] }
+
+# K3
+[models."k3"]
+offered = true
+limits = { context = 262144 }
+tags = { purpose = ["coding"], facts = ["vision", "reasoning"] }
+
+# K2.8 Preview
+[models."kimi-for-coding"]
+offered = true
+limits = { context = 1048576 }
+tags = { purpose = ["coding"], facts = ["vision", "reasoning", "long-context"] }
+
+# K2.7 Code Highspeed
+[models."kimi-for-coding-highspeed"]
+offered = true
+limits = { context = 262144 }
+tags = { purpose = ["fast", "coding"], facts = ["vision", "reasoning"] }
+
+# K3-256k
+[models."k3-256k"]
+offered = true
+limits = { context = 262144 }
+tags = { purpose = ["coding"], facts = ["vision", "reasoning"] }

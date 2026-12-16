@@ -1,0 +1,228 @@
+# Changelog
+
+## [2.0.0]
+
+Breaking release: the command is renamed from `ap` to `aa`, and the package, plugin and marketplace are renamed to `agents-agent`. This is a local candidate; nothing has been published.
+
+- **Breaking:** the `ap` command becomes `aa`. Callers of `ap` must switch to `aa`; the verbs and their behaviour are unchanged.
+- **Renamed:** the Python package, Claude plugin and marketplace are now `agents-agent`.
+- **Intentionally unchanged:** `.agent-pipeline.toml`, the `AP_*` environment variables, and the state and ledger formats. Existing projects, backlogs and records stay readable as they are.
+- **Non-destructive migration:** nothing deletes an existing shared `ap` install or plugin. Install `aa` alongside it, check `aa doctor`, then retire the old install yourself when ready.
+- **Pending owner publication:** the public URL `jkeaney/agents-agent` and the pinned tag `v2.0.0` do not exist yet. Docs and the devcontainer template that pin `@v2.0.0` will only work once the owner publishes that tag. No PyPI upload has been made.
+- **Checked / not exercised:** the release check (local mode) and the unittest gate were run for this candidate; the remote check, tag, fresh GitHub install and plugin update were not exercised.
+
+## [1.9.1]
+
+Patch release with remote release check hardening, legacy marketplace detection and advice, and release hygiene. This entry records code and documentation changes; final launch audit and distribution steps remain outstanding.
+
+- **Remote release check hardening:** the release check validates remote release state before proceeding.
+- **Legacy marketplace detection and advice:** `ap doctor` recognizes legacy marketplace registrations and explains the recommended update.
+- **Release hygiene:** version surfaces and release notes are aligned for this patch.
+
+## [1.9.0]
+
+Public-launch release: open-source metadata, CI, de-personalized docs, provider maturity tiers and an independent pre-public audit. No change to runs, routing or records.
+
+- **Open-source metadata and security policy (`AP-984`):** added an MIT `LICENSE` and `SECURITY.md`. `SECURITY.md` documents the autonomous worker CLI flags, the isolation boundaries (git worktrees, `never_send` in `sparse` and `wall` modes, `scrub_env`, the dev container) and how to report a vulnerability through a private GitHub Security Advisory. `pyproject.toml` now carries complete `[project]` metadata and `jkeaney/agent-pipeline` URLs.
+- **GitHub Actions CI (`AP-985`):** `.github/workflows/ci.yml` runs the offline unittest gate on Python 3.11 and 3.12 on `ubuntu-latest`, plus `tools/release_check.py`, on pushes to `main` and `v*` tags and on pull requests.
+- **De-personalized docs, marketplace rename and `pipx` container recipe (`AP-986`):** the Claude plugin marketplace is renamed from `agent-pipeline-local` to `agent-pipeline`; `ap doctor` still recognises legacy 1.8 registries and marketplaces. `templates/devcontainer.json` no longer bind-mounts a host checkout: it runs `pipx install git+https://github.com/jkeaney/agent-pipeline.git`, so no host clone is needed, and adds `--memory=3g` alongside `--cpus=3`. All `OWNER/REPO` placeholders are replaced, and project-private references are removed from `references/prompt-standard.md`.
+- **Live Codex verification and provider maturity tiers (`AP-987`):** a live Codex worker run was verified end to end in the dev container (`codex/gpt-6-luna`, `AP_CODEX_SANDBOX=danger-full-access`, 13.0s, 51,364 tokens). Every `NEEDS_SOURCE` marker in `references/providers.md` is replaced with CLI login and status commands checked against primary sources. Providers are labelled **Verified** (`claude`, `codex`, `agy`) or **Experimental** (`qwen`: interactive `/auth`, no read-only login check; `claude-kimi`: a `claude` profile with `KIMI_API_KEY`, with the `/v1/usages` meter limitation documented).
+- **End-to-end README walkthrough and retro cleanup (`AP-988`):** `README.md` has a real terminal walkthrough in a disposable repository, from `ap init` through `ap stats`. Internal pilot retros and plan prompts are removed from `docs/`.
+- **Independent pre-public audit (`AP-989`):** an independent cross-family pre-public audit was run before the 1.9.0 release; the audit report is kept in the private development repository.
+- **Checked:** a clean wheel build and an isolated `pipx` install (`ap --version` prints `1.9.0`); the full unittest gate passed twice.
+- **Unmeasured / not exercised:** `AP-953` (shorter worker brief replay) and `AP-955` (lane routing replay) remain parked; no claim is made about either. A live authenticated `qwen` run in the container and reconciling a funded `claude-kimi` `/v1/usages` meter against the provider console were not exercised.
+
+## [1.8.4]
+
+Maintenance release: four correctness fixes and backlog hygiene.
+
+- **Worker environment scrub (`AP-978`):** `scrub_env` now keeps `GIT_CONFIG_KEY_*` (case-insensitive) alongside `GIT_CONFIG_COUNT` and `GIT_CONFIG_VALUE_*`, so `git` works inside workers when the host exports command-line git config. Other `*KEY*` credentials are still stripped.
+- **Rework base and failed spawns (`AP-979`):** `ap record --outcome abandoned` no longer deletes earlier `rework` branches for the item (`landed` still cleans them up). `ap run` scans newest-first past `abandoned` runs and auto-bases on the latest surviving `rework` branch, stopping at `landed`. A failed `supervisor.spawn` removes the new worktree, branch, brief and `starting` run record before exiting 2.
+- **`CLAUDE_CONFIG_DIR` support (`AP-980`):** the `ap doctor` plugin and marketplace checks and telemetry Claude transcript discovery honor `CLAUDE_CONFIG_DIR`, falling back to `~/.claude`; `AP_TRANSCRIPT_DIR` still takes precedence in telemetry. `tests/helpers.py` clears an inherited `CLAUDE_CONFIG_DIR` so test runs stay hermetic.
+- **Host-aware orchestrator lock (`AP-981`):** `OrchestratorLock` reads both PID and hostname from `orchestrator.lock`. A lock from another host is judged by mtime (`AP_FOREIGN_LOCK_STALE_S`, default 300s) instead of local `pid_alive`, so shared `$AP_STATE_HOME` mounts no longer cause premature reclamation or container PID-collision misattribution.
+- **Backlog hygiene (`AP-982`):** completed 1.7/1.8 item files (`<= AP-977`, except parked `AP-953` and `AP-955`) moved to `backlog/archive/`, and resolved entries were removed from `backlog/PARKING.md`.
+- **Checked / unmeasured:** the full unittest gate passed twice in the container. Cross-host shared-volume `OrchestratorLock` contention was checked by unit tests with synthetic foreign hostnames and mtimes, not on two physical machines.
+
+## [1.8.3]
+
+Packaging fix; no change to runs, routing or records.
+
+- **No generic top-level folders in site-packages:** the wheel used to install `skills/`, `references/` and `templates/` next to the package, where another package with a folder of the same name could clash. They now install inside it as `agent_pipeline/skills`, `agent_pipeline/references` and `agent_pipeline/templates`. The repository layout is unchanged because the Claude plugin needs `skills/` at the root, and `ap init` and `ap doctor` find the bundled files in either place (`agent_pipeline/_resources.py`). `ap doctor` now prints the packaged `providers.md` path for an installed copy.
+- **Checked:** the isolated-install test asserts the new layout and that no top-level `skills`, `references` or `templates` is left; a test fails if a code package is missing from the explicit package list in `pyproject.toml` (new subpackages must be added there). An editable install still works.
+- **Found by:** the first project upgrade, which reported the layout from its `ap doctor` output.
+
+## [1.8.2]
+
+Release process; no change to runs, routing or records.
+
+- **Release process:** `docs/release-process.md` writes down the steps for every release (bump the version in four places, gate twice, release check, owner approval, push and tag, update and test each install, rollback), and `tools/release_check.py` checks the version strings, CHANGELOG, README, clean tree and tag before a push.
+- **Tested path:** the 1.8.0 to 1.8.1 plugin update from the GitHub marketplace was run end to end in the dev container (update, restart, `claude plugin list`, doctor with no findings).
+
+## [1.8.1]
+
+Documentation and doctor fixes after 1.8.0; no change to runs, routing or records.
+
+- **Install from git:** `pipx install git+<repo URL>` and `claude plugin marketplace add <owner/repo>` install the command and the plugin from the repository; `docs/install-and-update.md` covers install, update, latest versus pinned, rollback, containers and the 1.7 upgrade.
+- **Doctor:** reports an installed plugin whose files differ from the checkout even when the version string matches, and a registered folder marketplace that is missing in this container (the `cache-miss` plugin failure).
+- **Shared plugin marketplace:** the container recipe registers the marketplace from GitHub, because the Claude config volume is shared and a folder exists only where mounted.
+- **Release rule:** every push bumps the version, so installs and `claude plugin update` see it.
+
+## [1.8.0]
+
+Tagged `v1.8.0`. Every number below is quoted from the private 1.8 integration retro.
+
+- **Run signals from the worker:** a worker can write `.ap-run/events.jsonl` in its worktree (categories `blocker`, `scope`, `note`, `silence`; bounded, validated, deduplicated, and shown by `ap wait` even on a timeout). A `silence` event announces one bounded stretch of silent work and moves only the no-usage runaway horizon, never the hard deadline. The supervisor rewrites `.ap-run/status.json` atomically with elapsed time, deadline, ceiling units and the silence horizon, so a worker can read its own limits. Events never grant write authority.
+- **Advisory scope:** a prompt can label its file list advisory. At collection the orchestrator allows a justified extra path only after the overlap check and the gate, and repackages a strict or conflicting one. Strict stays the default and landing stays serial (`references/prompt-standard.md`).
+- **Host stamping and foreign runs:** each run records the host that started it. A run stamped with another host is shown as foreign in `ap status` and `ap doctor`, is never signalled or presumed dead, and is left alone. Runs interrupted by a rebuild are recognised only through the stable `--hostname`; recovery is not complete.
+- **Roles:** a `[roles]` table (`orchestrator`, `workers`, `reviewers`) and `ap run --role reviewer --of <run>`. The reviewer runs on a different account than the builder, the run records `reviews` and `independent: true`, a reviewer run can never be recorded landed, and `ap run --role reviewer` refuses when no independent reviewer exists. A configuration with no `[roles]` table loads and routes as before.
+- **Routing exceptions:** `ap run --lane` and `--reason` record the specialist lane and a reason code for a hand-named model. They are recorded only and change no routing.
+- **Dev container recipe:** `templates/devcontainer.json` caps the container at `--cpus=3` (a ceiling, not a reservation), sets `init: true`, mounts the host ap checkout read-only at `/opt/agent-pipeline` with `bin/ap` on `PATH`, and keeps provider logins in the shared volumes `claude-config`, `codex-config`, `qwen-config` and `gemini-config`; provider keys go in `keys.env` (mode 600) on the `ap-config` volume. `AP_CODEX_SANDBOX=danger-full-access` is set for Codex workers because Docker's seccomp profile blocks Codex's own sandbox. `ap doctor` reports container readiness.
+- **Per-provider state in the container:** claude verified; agy verified (reviewer role, Trial A); codex verified by probe only, no worker run dispatched; qwen not verified (no read-only login check, no run); claude-kimi blocked (budget exhausted, key missing after the rebuild). `ap doctor` overall `ok` is False because `claude-kimi` has `key missing`; qwen only reports "unknown (no read-only login check)", which does not fail `ok`. After the rebuild the Agy login had to be repeated because the `gemini-config` volume was empty.
+- **Pilot project migration steps:** a pilot project adopts the advisory-scope rules by copying the rule text in `references/prompt-standard.md`; its own rules are unchanged and take precedence, and nothing here edits that checkout. No disposable pilot checkout was available in the integration retro (skipped); a generated-file fixture (Trial C, one worker run) was used instead.
+- **Fixed while dogfooding:** AP-970 worker environment scrub dropped `GIT_CONFIG_KEY_n` (flaky gate); AP-971 upgrade test watched the live state dir; AP-972 SIGTERM exit now sets `stop_reason` interrupted; AP-973 `ap stats` crashed (ENAMETOOLONG) on long path-like transcript tokens; AP-974 tests leaked `AP_CODEX_SANDBOX`; AP-975 own container mounting its own checkout conflicted with the template test; AP-976 container recipe caps CPUs at 3 and uses init.
+- **Measured at release (main repo, all time):** the gate `python3 tools/run_tests.py --budget 120` gave 531 tests green twice, once with `AP_CODEX_SANDBOX` exported and once unset. `ap stats`: 57 runs, landed 32, rework 10 (environment 3, model 3, package 4), abandoned 15. About 30 k orchestrator tokens per landed builder with cache reads excluded (30,311 remaining; 1,943,817 including 1,913,506 cache reads). First-pass: opus@high large 4/5, sonnet@medium medium 13/16, gemini-4-neon@high 0/2 (demoted). The disposable clone ran 4 runs with 2 landed, a small sample.
+- **Unmeasured:** the repo records no numeric target for package rework, uncached overhead per landing, recovery coverage, first-pass quality or test count, so none is marked met or unmet. Prompt length (AP-953) and lane flexibility (AP-955) are parked and were not measured in 1.8; no claim is made about either. Also not exercised: the second-project-container `ap doctor` check (needs a second container), a Codex worker run, a Qwen run, and orchestrator tokens in the disposable clone (no driver transcript).
+- **Open owner decisions:** the Kimi budget and key, the Qwen read-only login check, and AP-951's rejected floor-9 candidate (the floor stays 3).
+- **Compatibility:** `pyproject.toml` version stays dynamic from `agent_pipeline.__version__`; `.claude-plugin/plugin.json` carries the same `1.8.0`.
+
+## [1.7.0]
+
+- **Thin rewrite:** `ap` is a small headless executor dispatcher. Python owns only execution mechanics: git worktree isolation, headless executor supervision, quota and usage meters, the model catalogue and the JSONL ledger.
+- **Judgement in Markdown:** preflight routing, onboarding, prompt sizing, diff review and rework or escalation live in `skills/` and `references/`, not in Python.
+- **Commands:** `run` (alias `build`), `wait`, `status`, `models`, `stats`, `record`, `doctor` and `init`.
+- **Configuration:** `.agent-pipeline.toml` uses `[accounts]`, `[models]`, `[limits]`, `[project]`, `[quota]` and `[profiles]`. `never_send` is enforced by sparse checkout, or by a separate walled worker repository, depending on `never_send_mode`.
+- **Removed:** backlog parsing, prompt assembly, the verify pipeline, the automated review runner and the landing engine.
+- **Backlog:** the item files under `backlog/items/` are the only record of backlog state. `backlog/INDEX.md` is removed.
+
+## [1.6.0]
+
+- **Smaller:** removed the session handoff file, the hourly background check, architecture principles, owner holds, the plugin-issue and lessons logs, the checkpoint, cost, tag, hold, lesson, lessons, plugin-issue and issues commands, the cause flags on reject, release and land --abort, the attribution listing, the supervisor's fault test switch, the backlog adapter subprocess path and eight unused settings (a project file that still sets one loads as before). Commands: 39 to 29.
+- **Backlog read directly:** ap reads markdown item files in-process (`[backlog] native`, default `backlog/items`); `ap init` writes the setting; a landing refreshes `backlog/INDEX.md`; an item waiting on the owner is marked `status: needs-owner`, skipped by plan and dispatch and listed under Needs you.
+- **Selection by measured cost:** one ledger row per attempt; builders ranked by measured cost per landed item including retries; unmeasured models explore on light items; after a failure selection steps up a price band; a top-tier model only after two cheaper failures; the reviewer is the `[roles] reviewer` setting or the cheapest open model of another family.
+- **Driver fixes:** verdicts are read from the first APPROVE or REJECT line; rework reviews read as reviews; the reviewer sees the verify result; verify of an older snapshot uses its own tree; filing checks in code for the current release; `ap run` releases runs stuck busy; a landing dispatches current-release work first; every time shown is in the `[report] timezone` zone.
+- **Reviewer:** the prompt carries goal, acceptance, diff, verify result and a short checklist, under 300 fixed words; a model that refuses `--effort` runs without it; an approval that lists fixed notes is recorded.
+- **Any project, first steps:** the orchestrate guides are repo-neutral and under 600 words; `ap mark-release` writes the version into the plugin manifest; items may list the files they delete.
+- **Tests:** test harnesses read item files; review, verify and landing-batch tests run fast; the supervisor has an injectable clock; `tools/budget.py` checks code, tests, commands and suite time against the budgets.
+- **Not met at release (carried to v1.7, owner 2026-12-04):** code 29.6k lines against 27k, tests 46.6k lines against 40k, suite 153 s against 120 s. Not measured, ap off by ruling: driver calls and tokens per landing, spread of builds, a non-Claude driver run.
+
+## [1.5.0]
+
+- **The loop in code:** `ap run` repeats the step action until the cap is idle or a judgement event and prints one JSON line with the exact next command; two consecutive failures of an item with the same cause stop and ask, a temporary failure retries once and a plan limit routes around the provider; a build with no file change by 40% of its deadline is stopped as no-change, and its retry excludes the idle model and every model in a higher price band; the orchestrate skill now wraps `ap run`.
+- **Machine-readable driving:** `ap status`, `ap wait` and `ap next` take `--json`, and their exit codes are in their help.
+- **Loop fixes:** `ap wait --next` skips a run that is already terminal and recorded, and `ap release` clears a failed run; when no model can build, dispatch and next name the reason and the setting.
+- **Usage:** `ap report` keeps the by-model scorecard after a release marker and shows a usage row for every connected provider, zero rows included; Qwen's weekly usage is a labelled estimate calibrated at its last credits refusal; opt-in live tests run each provider's real usage command.
+- **Landing:** the landing commit widens the item's `files` list to the paths it changed; the shipped native adapter accepts those paths, and a landing whose adapter refuses them retries without them.
+- **A faster suite:** live-backlog checks move from the unit tests to `ap_adapter.py lint` (a verify pre-step); catalogue tests check rules instead of today's models; routing and landing tests use a fixture catalogue; tests copy one template repo per process; landing tests use prebuilt runs; timing-bound tests stop flaking; the landing gate runs with a 120 s budget and names the slowest units.
+- **Not met at release:** the full suite runs 222 s against the 120 s budget; driver calls per landing 7.8 against 4; Claude built 64% of runs against a 60% line; no non-Claude driver landing cycle yet. Carried to v1.6.
+
+## [1.4.0]
+
+- **Measured releases:** `ap mark-release VERSION` archives the run log and starts measurement over; stats, report and the driver measures count from the release marker and say so. `ap_adapter archive` moves finished items into `backlog/archive`, and the backlog reader still sees them for dependencies.
+- **Top-tier cap:** selection holds a top-tier model back when its start would take the top-tier share of the last 20 builds above 15%; a model with too few scored results on light work stays off standard and heavy items until it has them.
+- **Keep a provider off building:** a per-provider setting keeps a provider off building without keeping it off reviewing or driving.
+- **Hand-built changes:** `ap adopt` records a change built outside ap as a finished run, so collect, verify and land take it as usual.
+- **Landing:** a landing applies a run's final snapshot as one change; a red landing gate is rerun once on only the units that failed, and flaky units are logged; docs, config and command-file changes gate only the tests they affect; a rework run must pass tests the landing check found it never ran.
+- **Verify and dispatch:** verify flags any change inside an existing test method; a run that fails verify after its item's verify line changed is re-judged once; dispatch refuses an item whose verify command already passes on trunk; the pre-send check lists the tests that import each listed file.
+- **Driver and supervisor:** `ap release --stop` stops a running run safely; a stale side checkout no longer holds the driver at wait; driver usage is read only where the host has a transcript reader.
+- **Usage:** Claude's reader moves behind the shared reader interface; a session with no usage line reads 5h as 0% used; the Google probe asks with a model agy offers today and reports a refusal with its cause; `ap check` reads every enabled provider live and names the cause and fix when a reader is broken.
+- **Owner checks:** projects name test kinds that need hands-on checking, after which new work on the same files is held; `ap hold clear <ID>` records the check and `ap report` lists open checks under Needs you.
+- **Report:** gate-flaky events are counted by test unit; stale provider problems drop off the needs-you list.
+- **Tests and tooling:** the test runner prints the slowest units, enforces the suite budget, and kills and names any process a unit leaves running; tests that only pin docs prose were deleted; verbs register by file, so a new command module needs no edit to `cli.py`.
+- **Removed:** the mutation probe (config key, brief block, review line, scorecard column), the architecture touch-point settings, the owner-questions status block and the ask and decide verb map.
+
+## [1.3.1]
+
+- **Fix:** `ap report` no longer crashes whenever a backlog item is ready.
+
+## [1.3.0]
+
+- **Usage from every provider:** Codex, Kimi, Qwen and Google usage are read from each provider's own meter behind one reader; Google's quota groups are kept as separate pools.
+- **Quota by window:** the quota book keys windows by account, pool and window, and routing checks only the windows a model draws on. A learned limit expires with its window, a refusal pauses the named window and pool, a busy run puts its account on a ten-minute back-off, and the driver reserve holds room only on the driver's own account.
+- **Model choice from the model table:** every flat plan is priced by its share of the allowance; the model table says what each model is for. Hand-set tiers, speeds, classes and opt-ins are gone, and roles come from the model table (the roles file is removed). Reviewers are picked by measured results, untried models are matched to work by price band, and a guide explains how ap chooses a model.
+- **Any driver:** a `[driver]` table and host detection name the driving model, recorded on every dispatch; a hosts table lists what each host can do, and the session aids follow it.
+- **Headless review on any provider:** `ap review-run` runs a reviewer from any connected provider in a throwaway clone and accepts a review with no mutation.
+- **One way to show usage:** status, report, doctor, handoff and lessons show percent used, time to reset and local time the same way.
+- **Scorecard:** `ap report` and `ap stats` share one scorecard (cost, quality, wall clock, orchestration) naming every connected model, zero rows kept.
+- **Landing and rework:** `ap wait --next` takes a timeout; `ap land` gains `--gate` and `--carry-to` (carried notes keep the landed run's own item); the polish round runs at low effort; `ap reject --add-files` takes up to ten entries and globs.
+- **Removed:** the setup stubs, touchpoint, `ap ask` and `ap decide`, the mutation probe, lens, the legacy cost mode, reward scoring and benchmarks; `ap stats --reward` is gone.
+
+## [1.2.0]
+
+- **Model choice & allowance:** confidence- and value-based selection (`P(first-pass) * item_value - allowance_cost - review_cost - wall_penalty`), flat-plan allowance pacing and in-flight window reservation, effort clamped to `low`/`medium`/`high` (default `medium`), profile model lists, and `ap models check` / `ap models refresh`.
+- **Loop & preflight:** `ap step` one-command loop step, `ap wait --next --auto`, `ap review-prep` and headless `ap review-run` token accounting and large-diff file handoff, `[policy] dispatch_min_priority`, preflight pinning-test discovery, and `ap verify --refresh-files`.
+- **Verification & landing:** narrowed impact-based landing gate with `--full-gate` fallback, regenerated-path conflict recovery, supervisor pre-done check and incomplete-run detection, and tamper-only scope-violation recovery on re-collect.
+
+## [1.1.0]
+
+### Landing
+
+- Landings and `--finish` gate in the private landing worktree; `[worktree] setup` runs there after each clean.
+
+### Safety
+
+- Carry `pinned` through dispatch, rejection, escalation and re-dispatch. Rework re-reads the live item and rebuilds its brief; unknown pinning fails closed to Claude-only routes.
+- Preserve escalated or conflicting work under `refs/ap/keep/<run_id>` instead of deleting it, with opt-in replay through `ap dispatch <ID> --from-kept`.
+- Strip credential-like environment variables from executor processes, with per-executor and project `keep_env` exceptions; log removed variable names, never values.
+- Keep tamper violations when a quota-limited run is released.
+
+### Data
+
+- Attribute terminal outcomes by cause and record episodes, rounds and first-pass status across rework.
+- Record review evidence: mutation result, integrity flag and reviewer model. Report same-model reviews without refusing them.
+- Separate fresh and cache-read token costs, retain a bounded supervisor output tail, and expire stale Claude utilisation readings.
+
+### Reward
+
+- Record a versioned reward block on terminal events and report S, first-pass posteriors, integrity, review provenance, time, tokens and measured window share through `ap stats --reward`.
+- Slice reward data by cause or item category and make `ap stats --propose-routing` report-only; applying a proposal remains a manual edit.
+- Exclude unknown causes from reward scores until they are tagged.
+
+### Models and effort
+
+- Choose effort per work size: light low, standard medium, heavy high. Higher levels apply only when a project allows them.
+- Treat model and effort as one choice: every enabled model at every effort is a candidate, and the ranking is kept per pair.
+- Record the effort of every model run, so stats show model@effort.
+- Setups with ranked history may see a model that history had marked down picked again at its new size-default effort until that pair has 5 scored results (AP-227 review).
+- This repo keeps `[review] policy = "every"` (ruling 5B).
+
+### Review and driver
+
+- Add a risk review policy (`[review] policy = "risk"`): risky changes (landing, verify, dispatch, supervisor and state code, keys and credentials, run-log writers and scoring, routing, heavy items) get a delegated reviewer from another provider where one is available; other small verified changes may land on checks alone up to 50 changed lines, and any verify flag that weakens tests forces a review.
+- Add `ap review-run <run>` for a headless review on another provider. Protected (pinned) work, and work whose pinning is unknown, is reviewed by a Claude sub-agent only; `ap review-run` refuses it.
+- Add `ap wait --next`, one line with an explicit next action for the orchestrator.
+
+### Friction
+
+- Narrow test-skip marker matching to real skip calls and markers.
+- Accept an item id or unambiguous run id wherever a run or item is identified, and name candidates when an id is ambiguous.
+- Name dirty files when landing refuses a dirty tree.
+- Add `ap collect <run> --resnapshot` for orchestrator fixes and `{common_dir}` / `{repo}` setup placeholders.
+- Require `--cause` on `ap reject`, `ap release` and `ap abort`, so every terminal outcome is attributed.
+- Refuse a whole-suite verify command for Python projects at dispatch, so a builder runs only the tests it names.
+- Count a zero price as unpriced, so it never makes a model look free when routing chooses.
+- Stop dispatch when measured usage reaches the limit.
+- Keep check notes to fixed phrases only.
+- Make restore take the lock, refuse while runs are in flight, and back up the current files first, so a second restore undoes the first.
+
+### Upgrade path
+
+- Version the plugin as 1.1.0, config as schema 2, new run-log records as v2 and the managed CLAUDE.md block as 1.1.0.
+- Add non-failing version notes to `ap doctor`, read-only `ap upgrade --check`, atomic `ap upgrade`, timestamped backups and `ap upgrade --restore`.
+- Keep v1 run records readable with defaults and add optional, restorable `ap upgrade --backfill` for episode, round and first-pass history without inventing rewards.
+- Warn softly from hooks on a schema mismatch without failing a prompt or folding the run log.
+- Restore behaviour and the first `ap wait --next` after an upgrade.
+
+### Deferred
+
+- Reward-based routing, simulation and replay remain deferred until the data and mathematics are ready (owner ruling 1A). Routing proposals are reports, not automatic changes.
+- The reward scores a first-pass landing whose planted mutation survived at **0**, but a reworked landing at **0.5**. That incentive is revisited with the v1.2 router (owner ruling 1C, 2026-11-20); v1.1 records and reports it rather than routing on it.
+
+## [1.0.0]
+
+The changelog label for the original v1 release (whose plugin package version was 0.1.0).
+
+- Introduce the Claude Code plugin, project configuration and backlog adapter contract, with orchestration through a standard dispatch, verify, review and landing lifecycle.
+- Run headless executors in isolated worktrees under a supervisor, route by job class and available plan quota, and pause providers at usage-window limits.
+- Require on-disk snapshots and independent verification rather than trusting an executor's report; land through the project's own gate with tamper and clean-tree checks.
+- Record run outcomes, token and window costs, reviews and scorecards; add lessons and plugin-issue capture.
+- Add project initialisation, doctor checks, session hooks and the managed CLAUDE.md routing block.

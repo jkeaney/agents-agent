@@ -1,0 +1,211 @@
+"""`ap run` (alias `build`): route a prompt to an isolated worktree and spawn a supervisor."""
+from __future__ import annotations
+
+import hashlib, json, re, socket, sys, time, uuid
+from contextlib import suppress
+from pathlib import Path
+
+from .. import supervisor, worktree
+from ..config import CLASS_DEADLINES, Config, ConfigError, normalize_task_class
+from ..executors import codex_sandbox, default_effort_for, spec_for
+from ..selection.catalogue import load_catalogue
+from ..selection.route import automatic_effort, is_review_item
+from ..state import (LIVENESS_STATES, AmbiguousRun, RunRecord, list_runs, resolve_run, role_fields, save_run,
+                     state_dir)
+from .common import _driver_errors, _fail, _load
+
+VERB = "run"
+LANES = ("routine", "deep_technical", "skills_prompts", "provider_drift")
+REASON_RE = re.compile(r"^[a-z0-9_-]{1,32}$")
+
+
+def register(sub) -> None:
+    p = sub.add_parser("run", aliases=["build"], help="dispatch a prompt to an isolated worktree")
+    p.add_argument("prompt_pos", nargs="?", default=None, metavar="PROMPT", help="inline prompt text")
+    p.add_argument("--prompt", metavar="FILE|-", help="read prompt from FILE, or '-' for stdin")
+    p.add_argument("--task-class", dest="task_class", default=None, choices=("small", "medium", "large", "light", "standard", "heavy"), help="task class (small|medium|large; aliases: light|standard|heavy)")
+    p.add_argument("--model", default=None, help="model key or executor/model_id (default: router recommendation)")
+    p.add_argument("--effort", default=None, help="reasoning effort override")
+    p.add_argument("--notes", metavar="FILE|TEXT", default=None, help="rework notes prepended at TOP of prompt")
+    p.add_argument("--item", "--id", dest="item_id", default=None, help="optional item/task label")
+    p.add_argument("--base", default=None, help="base git ref for worktree (default: trunk or HEAD)")
+    p.add_argument("--role", choices=("worker", "reviewer"), default="worker",
+                   help="worker builds (default); reviewer reviews the run named by --of")
+    p.add_argument("--of", default=None, metavar="RUN_OR_ITEM", help="with --role reviewer: the builder run to review")
+    p.add_argument("--lane", default=None, help="specialist lane, recorded only: " + "|".join(LANES))
+    p.add_argument("--reason", default=None, help="why a model was named by hand, recorded only: code matching [a-z0-9_-]{1,32}")
+
+
+def _read_text(raw: str, *, from_file_flag: bool = False,
+               fingerprint: bool = False) -> tuple[str | None, str | None, int | None]:
+    source = None
+    try:
+        if from_file_flag and raw == "-":
+            text = sys.stdin.read()
+        elif from_file_flag or Path(raw).is_file():
+            text = Path(raw).read_text(encoding="utf-8")
+            if fingerprint: source = Path(raw).read_bytes()
+        else:
+            text = raw
+    except (OSError, UnicodeDecodeError) as exc:
+        return None, None, _fail(f"cannot read input: {exc}", 2)
+    cleaned = text.strip()
+    if not cleaned:
+        return None, None, _fail("input text is empty", 2)
+    prompt_sha = None
+    if fingerprint:
+        prompt_sha = hashlib.sha256(source if source is not None else text.encode("utf-8")).hexdigest()[:12]
+    return cleaned, prompt_sha, None
+
+
+def _resolve_model(repo: Path, cfg: Config, model_arg: str | None, effort_arg: str | None, task_class: str,
+                   prompt_tokens: int, exclude: set[str] | None = None, pool_exclude: set[str] | None = None,
+                   none_reason: str | None = None):
+    catalogue, explore, basis, rec_effort, route_reason = load_catalogue(), False, "manual", None, "explicit"
+    if model_arg is None:
+        from ..selection.route import recommend
+        rec = recommend(repo, cfg, task_class=task_class, prompt_tokens=prompt_tokens, exclude=(exclude or set()) | (pool_exclude or set()) or None)
+        if exclude and not rec.model:
+            rec = recommend(repo, cfg, task_class=task_class, prompt_tokens=prompt_tokens, exclude=pool_exclude or None)
+        model_arg, rec_effort, explore, route_reason = rec.model, rec.effort, rec.exploratory, rec.reason
+        if not model_arg: raise ConfigError(none_reason or route_reason or "no eligible models available")
+        basis = "explore" if explore else "recommended"
+    if model_arg in catalogue:
+        chosen = catalogue[model_arg]
+    elif "/" in model_arg:
+        ex, _, mid = model_arg.partition("/")
+        chosen = next((m for m in catalogue.values() if m.executor == ex and mid in (m.key, m.model_id)), None)
+        if chosen is None:
+            spec = spec_for(ex, cfg)
+            eff = effort_arg or rec_effort or default_effort_for(ex)
+            if eff == "default": eff = default_effort_for(ex)
+            return ex, mid, spec.account, (eff if effort_arg and effort_arg != "default" else automatic_effort(eff)), explore, basis, route_reason
+    else:
+        chosen = next((m for m in catalogue.values() if m.model_id == model_arg), None)
+    if chosen is None: raise ConfigError(f"unknown model {model_arg!r}")
+    spec = spec_for(chosen.executor, cfg)
+    eff = effort_arg or rec_effort or chosen.default_effort or default_effort_for(chosen.executor)
+    if eff == "default": eff = default_effort_for(chosen.executor)
+    return chosen.executor, chosen.model_id, (spec.account if spec.profile else chosen.account), (eff if effort_arg and effort_arg != "default" else automatic_effort(eff)), explore, basis, route_reason
+
+
+def _prior_rework(repo: Path, item_id: str | None) -> RunRecord | None:
+    if not item_id: return None
+    matches = [r for r in list_runs(repo) if r.item_id == item_id]
+    # Newest first: skip abandoned retries and rework runs whose branch is gone; a landing ends the chain.
+    for r in sorted(matches, key=lambda r: (r.started, r.run_id), reverse=True):
+        if r.state == "abandoned" or r.outcome == "abandoned": continue
+        if r.state == "landed" or r.outcome == "landed": return None
+        if r.state == "rework" or r.outcome == "rework":
+            if r.branch and worktree._branch_exists(repo, r.branch): return r
+            continue
+        return None
+    return None
+
+
+def _builder_run(repo: Path, ident: str | None) -> tuple[RunRecord | None, str, int | None]:
+    """The finished builder run a reviewer reviews, and its account; or an exit code."""
+    if not ident: return None, "", _fail("--role reviewer needs --of RUN_OR_ITEM", 2)
+    try: builder = resolve_run(repo, ident)
+    except AmbiguousRun as exc: return None, "", _fail(str(exc), 2)
+    except (OSError, ValueError, FileNotFoundError): return None, "", _fail(f"{ident}: no such run", 2)
+    if builder.state in LIVENESS_STATES:
+        return None, "", _fail(f"{builder.run_id}: builder run is still live (state={builder.state})", 2)
+    if not builder.branch or not worktree._branch_exists(repo, builder.branch):
+        return None, "", _fail(f"{builder.run_id}: builder run has no snapshot branch", 2)
+    account = builder.account or next((m.account for m in load_catalogue().values()
+                                       if builder.model and builder.model in (m.key, m.model_id)), "")
+    if not account: return None, "", _fail(f"{builder.run_id}: cannot tell the builder's account", 2)
+    return builder, account, None
+
+
+@_driver_errors
+def run(args) -> int:
+    if args.prompt is not None: prompt, prompt_sha, err = _read_text(args.prompt, from_file_flag=True, fingerprint=True)
+    elif args.prompt_pos is not None: prompt, prompt_sha, err = _read_text(args.prompt_pos, fingerprint=True)
+    else: return _fail("a prompt is required (positional PROMPT or --prompt FILE|-)", 2)
+    if err is not None: return err
+
+    lane, reason = getattr(args, "lane", None), getattr(args, "reason", None)
+    if lane is not None and lane not in LANES: return _fail(f"--lane must be one of: {', '.join(LANES)}", 2)
+    if reason is not None and not REASON_RE.fullmatch(reason): return _fail("--reason must match [a-z0-9_-]{1,32} (lowercase letters, digits, '_' or '-', 1-32 chars)", 2)
+
+    try: codex_sandbox()
+    except ValueError as exc: return _fail(str(exc), 2)
+    repo, cfg = _load(args)
+    from ..selection import roles
+    role, builder, builder_account, item_id = getattr(args, "role", None) or "worker", None, "", args.item_id
+    if role == "reviewer":
+        builder, builder_account, err = _builder_run(repo, args.of)
+        if err is not None: return err
+        item_id = item_id if is_review_item(item_id) else f"{item_id or builder.item_id or builder.run_id}-review"
+        pool_exclude = roles.reviewer_exclusions(cfg, load_catalogue(), builder_account)
+    elif getattr(args, "of", None) is not None:
+        return _fail("--of needs --role reviewer", 2)
+    else:
+        pool_exclude = (set(cat := load_catalogue()) - roles.pool(cfg, cat, "worker")) if cfg.roles.workers is not None else None
+    prior = _prior_rework(repo, item_id) if builder is None else None
+    notes_inherited = False
+    if args.notes is not None:
+        notes, _, err = _read_text(args.notes)
+        if err is not None: return err
+    elif prior is not None and prior.notes:
+        notes, notes_inherited = prior.notes[-1], True
+    else:
+        notes = None
+    if notes: prompt = f"## Rework Notes\n{notes}\n\n---\n\n{prompt}"
+
+    task_class = normalize_task_class(args.task_class or cfg.models.default_class or "medium")
+    prompt_tokens_est = max(1, len(prompt) // 4)
+    exclude = {prior.model} if (args.model is None and prior is not None and prior.model) else None
+    none_reason = f"no reviewer from a provider other than {builder_account}" if builder is not None else None
+    try: executor, model_id, account, effort, explore, basis, route_reason = _resolve_model(repo, cfg, args.model, args.effort, task_class, prompt_tokens_est, exclude=exclude, pool_exclude=pool_exclude, none_reason=none_reason)
+    except (KeyError, ConfigError, ValueError) as exc: return _fail(str(exc), 2)
+
+    base_ref = args.base if args.base is not None else (builder.branch if builder is not None else prior.branch if prior is not None else None)
+    run_id = f"run-{time.strftime('%Y%m%d-%H%M%S')}-{uuid.uuid4().hex[:6]}"
+    try:
+        wt_path, base_sha = worktree.create(repo, cfg, run_id, external=True, base=base_ref)
+    except (RuntimeError, OSError, worktree.WorktreeExists, worktree.SetupFailed, worktree.BaseMismatch) as exc:
+        return _fail(str(exc).splitlines()[0] if str(exc) else exc.__class__.__name__, 2)
+    briefs_dir = state_dir(repo) / "briefs"; briefs_dir.mkdir(parents=True, exist_ok=True)
+    (brief_path := briefs_dir / f"{run_id}.md").write_text(prompt, encoding="utf-8")
+
+    now = time.time()
+    rec = RunRecord(
+        run_id=run_id, item_id=item_id or run_id, executor=executor, model=model_id, account=account,
+        cls=task_class, worktree=str(wt_path), branch=worktree.branch_for(run_id), base_sha=base_sha,
+        brief_path=str(brief_path), started=now, deadline=now + CLASS_DEADLINES.get(task_class, 2700),
+        state="starting", effort=effort, explore=explore, basis=basis, prompt_tokens_est=prompt_tokens_est,
+        attempt=(prior.attempt + 1) if prior is not None else 1,
+        prev_run=prior.run_id if prior is not None else None, prompt_sha=prompt_sha, role=role,
+        reviews=builder.run_id if builder is not None else None,
+        independent=(account != builder_account) if builder is not None else None,
+        lane=lane, reason=reason, host=socket.gethostname(),
+    )
+    save_run(repo, rec)
+    try:
+        supervisor.spawn(repo, rec)
+    except (OSError, RuntimeError) as exc:
+        # No supervisor owns this run: drop its worktree, branch, record, log and brief so
+        # `ap status` never shows an orphaned `starting` run. A supervisor that did start (its pid was
+        # set before the failing write) is killed first, so nothing runs against the removed worktree.
+        if rec.supervisor_pid:
+            with suppress(OSError): supervisor._kill_group(supervisor._CHILDREN.pop(rec.supervisor_pid, None), rec.supervisor_pid)
+        with suppress(OSError, RuntimeError): worktree.remove(repo, wt_path, rec.branch)
+        if worktree._branch_exists(repo, rec.branch):
+            with suppress(OSError, RuntimeError): worktree._git(repo, "branch", "-D", rec.branch, check=False)
+        runs_dir = state_dir(repo) / "runs"
+        for leftover in (runs_dir / f"{run_id}.json", runs_dir / f"{run_id}.log", brief_path):
+            with suppress(OSError): leftover.unlink(missing_ok=True)
+        return _fail(str(exc).splitlines()[0] if str(exc) else exc.__class__.__name__, 2)
+    payload = {"run_id": rec.run_id, "model": f"{rec.executor}/{rec.model}", "effort": rec.effort,
+               "effort_source": "explicit" if args.effort is not None else "automatic",
+               "task_class": rec.cls, "base": base_ref or cfg.trunk, "attempt": rec.attempt,
+               "worktree_path": rec.worktree, "prompt_tokens_est": rec.prompt_tokens_est, "pid": rec.supervisor_pid, **role_fields(rec)}
+    if route_reason:
+        payload["route_reason"] = route_reason
+    if notes_inherited:
+        payload["notes_inherited"] = True
+    print(json.dumps(payload))
+    return 0

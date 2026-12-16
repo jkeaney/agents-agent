@@ -1,0 +1,22 @@
+#!/bin/sh
+# aa launcher: resolve symlinks, put the plugin root on PYTHONPATH, run the CLI.
+self="$0"
+while [ -L "$self" ]; do
+    target="$(readlink "$self")"
+    case "$target" in
+        /*) self="$target" ;;
+        *) self="$(dirname "$self")/$target" ;;
+    esac
+done
+root="$(cd "$(dirname "$self")/.." && pwd)"
+PYTHONPATH="$root${PYTHONPATH:+:$PYTHONPATH}"
+export PYTHONPATH
+# Not `python3 -m`: that puts the cwd (the target repo) first on sys.path, so a json.py there
+# would run on every call (AP-2). `-P` / PYTHONSAFEPATH need Python 3.11, and an exported
+# PYTHONSAFEPATH would also strip the cwd from the project's own verify and gate commands.
+# With -c the cwd is sys.path[0] as ''; it is dropped before anything is imported.
+exec python3 -c 'import sys
+if sys.path and sys.path[0] in ("", "."):
+    del sys.path[0]
+from agent_pipeline.cli import main
+sys.exit(main())' "$@"

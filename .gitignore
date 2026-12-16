@@ -1,0 +1,9 @@
+.superpowers/
+__pycache__/
+*.pyc
+.env
+.venv/
+*.egg-info/
+build/
+dist/
+.DS_Store

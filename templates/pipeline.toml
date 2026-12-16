@@ -1,0 +1,74 @@
+# Minimal agent-pipeline project config (.agent-pipeline.toml)
+# schema = 2
+
+[accounts]
+# enabled = ["qwen", "agy", "claude"]
+# keep_env = []
+# claude_agent = "implementer"
+
+# [accounts.claude]
+# plan = "max"
+
+[models]
+# allow_metered = false  # Or a list of allowed model keys
+# enabled = []
+# disabled = []
+# default_class = "medium"  # small, medium, large, light, standard, or heavy
+
+[limits]
+# max_parallel = 3
+# quota_backoff_s = 600
+# lock_wait_s = 30
+# tokens_small = 2000000
+# tokens_medium = 5000000
+# tokens_large = 10000000
+# tokens_light = 2000000
+# tokens_standard = 5000000
+# tokens_heavy = 10000000
+# Default wall-clock limit per run: small 15, medium 45, large 90 minutes (not configurable here).
+# minutes_<class> is the no-usage guard: a run with no usage after this many minutes stops as "runaway".
+# minutes_small = 10
+# minutes_medium = 20
+# minutes_large = 30
+# minutes_light = 10
+# minutes_standard = 20
+# minutes_heavy = 30
+
+[project]
+# trunk = "main"
+# gate = "python3 -m unittest discover -s tests"
+# never_send paths are withheld from every worker worktree.
+# never_send = []
+# never_send_mode = "sparse"  # "sparse" or "wall"
+# "sparse" (default) hides never_send paths from the worker's checkout only; the blobs stay in the repository's object store, so `git show` can still read them.
+# "wall" gives the worker a separate repository with no withheld blob, so the content itself is withheld.
+# Wall limits: a withheld file the worker writes, or a new file it creates under a never_send pattern, is dropped on return, never carried back; create refuses a base with Git LFS or a submodule, use the default (sparse) mode for those; worktree_setup runs in a standalone repository, not a linked worktree. See references/onboard.md.
+# gate_written paths are excluded from worker snapshots. /device/ matches only at the root; device/ matches at any depth.
+# gate_written = []
+# worktree_setup = ""
+# Landing steps (commands run after each merge): see docs/ap-profile.md.
+
+# [roles]
+# orchestrator = "claude"  # account that drives; reserved for the driver unless [quota.<account>] says otherwise
+# workers = ["qwen", "claude-kimi"]  # accounts or model keys that may build; unset means every routable model
+# reviewers = ["codex", "opus"]  # accounts or model keys that may review, never on the builder's account
+
+# [quota.claude]
+# windows = ["5h", "weekly"]
+# limits = { "5h" = 1000 }
+# reserve_for_orchestrator = false
+# reserve_at = 0.8
+
+# [profiles.kimi]
+# base_url = "https://api.kimi.com/coding/"
+# key_env = "KIMI_API_KEY"
+# key_as = "ANTHROPIC_API_KEY"
+# model = "kimi-for-coding"
+# account = "claude-kimi"
+# models = ["kimi-for-coding"]
+# small_model = "kimi-for-coding"
+# context_tokens = 256000
+# effort = "medium"
+# max_concurrent = 1
+# signals = {}
+# reader = "kimi"

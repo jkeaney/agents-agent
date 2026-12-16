@@ -1,0 +1,62 @@
+[build-system]
+requires = ["setuptools>=61"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "agents-agent"
+dynamic = ["version"]
+requires-python = ">=3.11"
+dependencies = []
+description = "Thin headless multi-provider AI worker supervisor with git worktree isolation, quota metering, and outcome ledger."
+readme = "README.md"
+license = {text = "MIT"}
+authors = [{name = "jkeaney"}]
+classifiers = [
+  "Environment :: Console",
+  "License :: OSI Approved :: MIT License",
+  "Operating System :: MacOS",
+  "Operating System :: POSIX",
+  "Operating System :: POSIX :: Linux",
+  "Programming Language :: Python :: 3 :: Only",
+  "Programming Language :: Python :: 3.11",
+  "Programming Language :: Python :: 3.12",
+  "Programming Language :: Python :: 3.13",
+  "Topic :: Software Development :: Build Tools",
+]
+
+[project.urls]
+Homepage = "https://github.com/jkeaney/agents-agent"
+Repository = "https://github.com/jkeaney/agents-agent.git"
+Issues = "https://github.com/jkeaney/agents-agent/issues"
+Changelog = "https://github.com/jkeaney/agents-agent/blob/main/CHANGELOG.md"
+
+[project.scripts]
+aa = "agent_pipeline.cli:main"
+
+[tool.setuptools.dynamic]
+version = {attr = "agent_pipeline.__version__"}
+
+# skills/, references/ and templates/ stay at the repository root (the Claude plugin needs them there)
+# and are installed inside the package as agent_pipeline.skills etc., so no generic top-level
+# names land in site-packages.
+[tool.setuptools]
+packages = [
+  "agent_pipeline", "agent_pipeline.commands", "agent_pipeline.scoring", "agent_pipeline.selection", "agent_pipeline.usage",
+  "agent_pipeline.skills", "agent_pipeline.skills.orchestrate", "agent_pipeline.skills.onboard",
+  "agent_pipeline.skills.review", "agent_pipeline.skills.triage",
+  "agent_pipeline.references", "agent_pipeline.templates",
+]
+
+[tool.setuptools.package-dir]
+"agent_pipeline.skills" = "skills"
+"agent_pipeline.references" = "references"
+"agent_pipeline.templates" = "templates"
+
+[tool.setuptools.package-data]
+agent_pipeline = ["models.toml"]
+"agent_pipeline.skills.orchestrate" = ["*.md"]
+"agent_pipeline.skills.onboard" = ["*.md"]
+"agent_pipeline.skills.review" = ["*.md"]
+"agent_pipeline.skills.triage" = ["*.md"]
+"agent_pipeline.references" = ["*.md"]
+"agent_pipeline.templates" = ["*.md", "*.toml", "*.json"]
