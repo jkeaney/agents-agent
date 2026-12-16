@@ -11,33 +11,31 @@ Install both. They share one version number, and `aa doctor` warns when they dif
 
 Requirements: Python 3.11 or newer, `git`, macOS or Linux, and at least one provider CLI (see [providers](../references/providers.md)).
 
-> **Status.** The `jkeaney/agents-agent` repository and marketplace are not published yet; the commands below work only after the owner publishes them.
->
-> **Status of v2.0.0.** `v2.0.0` is a proposed candidate version. No tag or release by that name is implied to exist; the pinned commands below work only after the owner approves and pushes that tag. The PyPI name `agents-agent` is intended only and is not published: install from Git, not `pip install agents-agent`.
+> **Status.** `v2.0.1` is the current release on GitHub (`v2.0.0` was the first `aa` release). The PyPI name `agents-agent` is intended only and is not published: install from Git, not `pip install agents-agent`.
 >
 > **Breaking change.** The command is renamed from `ap` to `aa`, with no `ap` alias promised. Update every script, hook, doc and agent prompt that calls `ap`.
 
 ## Install
 
 ```sh
-pipx install git+https://github.com/jkeaney/agents-agent.git@v2.0.0
+pipx install git+https://github.com/jkeaney/agents-agent.git@v2.0.1
 claude plugin marketplace add jkeaney/agents-agent
 claude plugin install agents-agent@agents-agent
 ```
 
-Plugin and marketplace names are those proposed for v2.0.0; confirm them in `.claude-plugin/marketplace.json` at the tag you install.
+Plugin and marketplace names are `agents-agent`; you can confirm them in `.claude-plugin/marketplace.json` at the tag you install.
 
 ### Latest or pinned
 
-- **Pinned (recommended):** `@v2.0.0` stays on a named release once it exists. A plain Git URL has no "newest tag" shortcut, so you name the tag.
-- **Latest:** drop the `@v2.0.0` suffix to follow the default branch (`main`). It may be ahead of the last tag.
+- **Pinned (recommended):** `@v2.0.1` stays on a named release. A plain Git URL has no "newest tag" shortcut, so you name the tag.
+- **Latest:** drop the `@v2.0.1` suffix to follow the default branch (`main`). It may be ahead of the last tag.
 - **Updating the latest:** pip does not reinstall a Git package whose version number is unchanged. Use `pipx install --force git+https://github.com/jkeaney/agents-agent.git`, or with plain pip `pip install --force-reinstall --no-deps "git+https://github.com/jkeaney/agents-agent.git"`.
 - **The plugin** only updates when `.claude-plugin/plugin.json` carries a new version. `aa doctor` reports skills that changed without a version bump.
 
 Then, in each project you want to drive with `aa`:
 
 ```sh
-aa --version        # 2.0.0 once that candidate is released
+aa --version        # 2.0.1
 aa init             # writes a minimal .agent-pipeline.toml
 aa doctor           # checks the repo and your provider logins
 ```
@@ -64,7 +62,7 @@ Names to tell apart (check `pipx list`; it prints the installed distribution and
    claude plugin install agents-agent@agents-agent
    claude plugin list
    ```
-   Do this once `v2.0.0` exists. Close that shell (or `unset CLAUDE_CONFIG_DIR`) afterwards. The scratch directory has its own logins, so provider CLIs may need a login there.
+   Close that shell (or `unset CLAUDE_CONFIG_DIR`) afterwards. The scratch directory has its own logins, so provider CLIs may need a login there.
 3. **Install `aa` alongside.** Run the pinned install above. The `ap` command stays in place and keeps reading the same config and state. Do not run `ap` and `aa` workers against the same project at the same time.
 4. **Add the new plugin in your real config** with the same two `claude plugin` commands. The old plugin and marketplace stay registered; use only one of the two plugins in a given project at a time.
 5. **Switch callers.** Replace `ap` with `aa` in scripts, `AGENTS.md` driver entries (re-run `aa init --agents`, which updates its marked block in place), CI and prompts.
@@ -77,7 +75,7 @@ Nothing further is required. Keep the old install for as long as you want; it is
 If you installed the command with `pipx`:
 
 ```sh
-pipx install --force git+https://github.com/jkeaney/agents-agent.git@v2.0.0
+pipx install --force git+https://github.com/jkeaney/agents-agent.git@v2.0.1
 ```
 
 (Use the newer tag when one exists.) If the command comes from an editable checkout, update the checkout instead: `git pull`, or `git checkout vX.Y.Z`.
@@ -105,9 +103,9 @@ Then install the plugin under the marketplace `name` in `~/aa-prev/.claude-plugi
 
 ## Dev containers
 
-A project container built from [the container template](../templates/devcontainer.json) installs the command itself with `pipx install git+https://github.com/jkeaney/agents-agent.git@v2.0.0` once that tag exists (see [the container recipe](../references/devcontainer.md)). No host clone is needed. The template caps each container at `--cpus=3` and `--memory=3g`.
+A project container built from [the container template](../templates/devcontainer.json) installs the command itself with `pipx install git+https://github.com/jkeaney/agents-agent.git@v2.0.1` once that tag exists (see [the container recipe](../references/devcontainer.md)). No host clone is needed. The template caps each container at `--cpus=3` and `--memory=3g`.
 
-- **The command** is reinstalled on each rebuild. Without a rebuild, run `pipx install --force git+https://github.com/jkeaney/agents-agent.git@v2.0.0` in the container.
+- **The command** is reinstalled on each rebuild. Without a rebuild, run `pipx install --force git+https://github.com/jkeaney/agents-agent.git@v2.0.1` in the container.
 - **The plugin** is registered once per Claude config volume, and every container sharing that volume sees it. Register the marketplace from GitHub (`claude plugin marketplace add jkeaney/agents-agent`), not from a folder that only exists in some containers. Migrating the plugin on a shared volume changes it for every container on that volume, so do it deliberately.
 - **The repository's own container** (`.devcontainer/`) mounts the workspace and runs `pip install -e .`, so its command is the working tree.
 

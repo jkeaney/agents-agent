@@ -2,7 +2,7 @@
 
 ## Layout
 
-Each project lives in a host folder `<project>/{main,worktrees,notes}`; open `main` in the container. The container mounts the parent `<project>` folder at `/workspaces/<project>`. `postCreateCommand` installs aa with `pipx install git+https://github.com/jkeaney/agents-agent.git@v2.0.0`, so no host clone of agents-agent is needed.
+Each project lives in a host folder `<project>/{main,worktrees,notes}`; open `main` in the container. The container mounts the parent `<project>` folder at `/workspaces/<project>`. `postCreateCommand` installs aa with `pipx install git+https://github.com/jkeaney/agents-agent.git@v2.0.1`, so no host clone of agents-agent is needed.
 
 ## One-time host setup
 
@@ -29,7 +29,7 @@ claude plugin install agents-agent@agents-agent
 claude plugin list
 ```
 
-Use a new shell (or `unset CLAUDE_CONFIG_DIR`, then re-source the container's value `/home/vscode/.claude`) to return to the shared configuration. The release pin `v2.0.0` stays pending publication of that tag; until it exists, treat the install as unverified for released versions.
+Use a new shell (or `unset CLAUDE_CONFIG_DIR`, then re-source the container's value `/home/vscode/.claude`) to return to the shared configuration. The template pins the release tag `v2.0.1`.
 
 ### Optional: shared setup
 
@@ -61,7 +61,7 @@ chmod 600 "$AP_CONFIG_HOME/keys.env"
 
 ## Updating aa
 
-A rebuild reinstalls the pinned tag `v2.0.0` (proposed; the tag must exist before the install works). Without a rebuild, run `pipx install --force git+https://github.com/jkeaney/agents-agent.git@v2.0.0` (`pipx upgrade` stays on the pinned tag; change the `@v2.0.0` pin in the template to move to a newer release).
+A rebuild reinstalls the pinned tag `v2.0.1`. Without a rebuild, run `pipx install --force git+https://github.com/jkeaney/agents-agent.git@v2.0.1` (`pipx upgrade` stays on the pinned tag; change the `@v2.0.1` pin in the template to move to a newer release).
 
 ## Known limits
 

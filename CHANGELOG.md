@@ -1,5 +1,13 @@
 # Changelog
 
+## [2.0.1]
+
+Documentation patch after the first public release. No change to runs, routing, records, configuration or the command surface.
+
+- **Release status corrected:** README, install guide, release process and container guide no longer describe `v2.0.0` and the public repository as unpublished or proposed.
+- **Pins moved:** the README, install guide, container template and container guide pin `@v2.0.1`.
+- **Not published:** PyPI. The name `agents-agent` stays intended only; install from Git.
+
 ## [2.0.0]
 
 Breaking release: the command is renamed from `ap` to `aa`, and the package, plugin and marketplace are renamed to `agents-agent`. This is a local candidate; nothing has been published.
@@ -210,7 +218,7 @@ Tagged `v1.8.0`. Every number below is quoted from the private 1.8 integration r
 - Add non-failing version notes to `ap doctor`, read-only `ap upgrade --check`, atomic `ap upgrade`, timestamped backups and `ap upgrade --restore`.
 - Keep v1 run records readable with defaults and add optional, restorable `ap upgrade --backfill` for episode, round and first-pass history without inventing rewards.
 - Warn softly from hooks on a schema mismatch without failing a prompt or folding the run log.
-- Restore behaviour and the first `ap wait --next` after an upgrade.
+- Restore behaviour and the first `ap wait --next` after an upgrade (the 1.x upgrade notes are not part of this repository).
 
 ### Deferred
 

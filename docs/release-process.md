@@ -8,12 +8,12 @@ Who does what: Claude or a maintainer prepares the release on `main`. The owner 
 
 - **Patch** (1.8.1 to 1.8.2): docs, doctor messages, fixes, anything that changes no behaviour a project relies on.
 - **Minor** (1.8 to 1.9): a new flag, verb, config key or role.
-- **Major**: a break in config, records or the command surface. The `ap` to `aa` rename is major (proposed candidate `v2.0.0`; no such tag is implied to exist). It keeps `.agent-pipeline.toml`, the state directory and `AP_*` variables readable, and the release notes must say that the command rename breaks callers of `ap`.
+- **Major**: a break in config, records or the command surface. The `ap` to `aa` rename is major (released as `v2.0.0`). It keeps `.agent-pipeline.toml`, the state directory and `AP_*` variables readable, and the release notes must say that the command rename breaks callers of `ap`.
 - A published tag is never moved or reused. If one is wrong, bump again; any tag action needs the owner's approval first.
 
-## First `aa` release (proposed v2.0.0)
+## First `aa` release (v2.0.0)
 
-Treat `v2.0.0` as a candidate. The pinned install in [install and update](install-and-update.md) becomes installable only once the owner has approved and the `v2.0.0` tag exists on `origin`. Committing the release or pushing a branch does not make it installable; only the pushed tag does. Until then the pinned install points at a tag that does not exist. The PyPI name `agents-agent` is intended only; no step here publishes to PyPI. In the release notes, include the migration steps from `ap` and state that nothing deletes an existing shared `ap` install or plugin.
+The pinned install in [install and update](install-and-update.md) works only for a tag that exists on `origin`: committing a release or pushing a branch does not make it installable, only the pushed tag does. The PyPI name `agents-agent` is intended only; no step here publishes to PyPI. In the release notes, include the migration steps from `ap` and state that nothing deletes an existing shared `ap` install or plugin.
 
 ## Steps
 
