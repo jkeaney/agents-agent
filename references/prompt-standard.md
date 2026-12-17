@@ -11,7 +11,7 @@ Before calling `aa run --task-class <cls> --prompt <file>`, confirm all seven it
 3. **Red-first, non-stub verification:** name one concrete command the worker must run in the worktree. For bugfixes or new behavior, instruct the worker to write/run the failing test first (red), implement the fix, and verify it passes (green). Never accept grep checks or stubbed assertions as proof.
 4. **Explicit boundaries & non-goals:** require work in the assigned worktree; state what must *not* be touched (e.g., unrelated modules, public API signatures, formatting outside changed lines, git commits/pushes).
 5. **No `never_send` leaks:** never paste secrets, API keys, `.env` values, or file paths/contents listed in `[project] never_send` into the prompt. Paraphrase constraints safely without exposing withheld paths.
-6. **Self-contained context & report skeleton:** state the goal, rationale, acceptance criteria, exact symbol names and measured thresholds (not unverified aspirational targets). Require a concrete closing report (`STATUS`, `FILES`, `VERIFY` with actual command + pass/fail output and test counts, `NOTES`) so placeholder reports are never accepted.
+6. **Self-contained context & report skeleton:** state the goal, rationale, acceptance criteria, exact symbol names and measured thresholds (not unverified aspirational targets). Require a concrete closing report (`STATUS: DONE | BLOCKED | STALE_PREMISE | PARTIAL | NEEDS_SOURCE`, `FILES`, `VERIFY` with actual command + pass/fail output and test counts, `NOTES`) so placeholder reports are never accepted; every quoted count or figure needs its command (a `VERIFY` line or an `evidence` event, see Run Events).
 7. **Objective & anti-shortcut guardrails:** for domain-critical or craft tasks, state the governing project invariant(s) and forbidden shortcuts (from the Delivery Profile)—e.g., *"Must model the physical circuit; do not substitute a stock DSP library"* or *"Must follow `PRODUCT.md`; no generic default widgets."*
 
 ## Dispatch Checks (before every `aa run`)
@@ -21,7 +21,11 @@ Before calling `aa run --task-class <cls> --prompt <file>`, confirm all seven it
 3. **Ambiguity:** settle an ambiguous rule or park it for the owner before dispatch; write the chosen rule with one worked example into the prompt.
 4. **Class by wall time:** a prompt that runs the full gate more than once is at least `medium`; `small` runs stop at 15 minutes.
 5. **Coupled files:** search tracked text across all extensions for each named symbol and old value, including tests, comments and tools that read files as text. Respect `never_send` and project disclosure rules during the search and in findings; do not expose protected paths or contents. Inspect matches for relevance, correct the package before dispatch and check overlap again; if it passes 5–6 files, split the work. Do not automatically expand scope.
-6. **Model pin:** specialist-lane and `large` tasks pass `--model <key>`. Other tasks leave it to the router (0-trial exploration is `small`-only). Rework moves off the model that failed: `aa` excludes it when `--model` is absent. Only when the recorded `--cause` is `package` or `environment`, pass the same `--model` again. Reviewers are picked by `--role reviewer`, not pinned, except by a recorded `independent: false` exception.
+6. **Model pin & routing** (class comes from the blast-radius sizing in `skills/triage/SKILL.md`):
+   - Pick the cheapest empirically reliable model for the class. Specialist-lane and `large` tasks pass `--model <key>`; others leave it to the router (0-trial exploration is `small`-only). Models flagged `unpriced` never claim a measured USD win.
+   - Provider balance across parallel runs (below `max_concurrent`) is a tie-break only; it never overrides reliability or a large cost difference.
+   - Rework moves off the model that failed: `aa` excludes it when `--model` is absent. When the recorded `--cause` is a package cause (`package`, `stale_premise`, `package_verify`, `package_scope`) or `environment`, pass the same `--model` again; the router neither demotes nor auto-excludes it.
+   - Reviewers are picked by `--role reviewer --of <run_id>`, not pinned (except a recorded `independent: false` exception), and inherit the builder's task class, so `large` builds get `large`-capable cross-family reviewers.
 7. **Effort:** pass `--effort low`, `medium` or `high` on every `aa run`, and give every sub-agent an explicit effort at one of those levels. Owner ruling 2026-12-10: nothing higher unless the owner asks.
 
 **Review-only dispatches:** run a review with `aa run --role reviewer --of <run_id> --prompt <file>`; aa adds the `-review` label itself. Record it `abandoned`: a review run never counts as a trial, first-pass or demotion, while its tokens still count toward quota.
@@ -69,7 +73,7 @@ When a task is classified `SPIKE_FIRST` (root cause, feasibility, or design is u
 
 ## Rework Delta Format (Top of Prompt)
 
-When a run fails verification or review, do **not** resend the original prompt unchanged or bury feedback at the bottom. Put this exact 3-line block at the **TOP** of the rework prompt (and pass it via `aa record <run_id> --outcome rework --cause <package|model|environment|other> --notes <file>`):
+When a run fails verification or review, do **not** resend the original prompt unchanged or bury feedback at the bottom. Put this exact 3-line block at the **TOP** of the rework prompt (and pass it via `aa record <run_id> --outcome rework --cause <cause> --notes <file>`, causes as in `skills/orchestrate/SKILL.md`):
 
 ```text
 FAILURE: <exact failing test, gate error, or verified review finding with file:line>
@@ -81,7 +85,7 @@ Keep the original task specification below a `---` separator for reference, and 
 
 ## Run Events (`$AP_RUN_EVENTS`)
 
-Workers can report blockers or out-of-scope file needs in a structured file that survives timeouts, interruptions, and report truncation. Append one JSON object per line to `$AP_RUN_EVENTS` (`<worktree>/.ap-run/events.jsonl`; excluded from snapshots and diffs). Allowed keys: `category` (`blocker`, `scope`, or `note`), `summary` (one line, ≤ 200 chars), `blocking` (boolean), and optional `paths` (≤ 20 relative paths; no `..`, no absolute or `never_send` paths). Limits: 50 events and 64 KB; symlinks and malformed entries are rejected.
+Workers can report blockers or out-of-scope file needs in a structured file that survives timeouts, interruptions, and report truncation. Append one JSON object per line to `$AP_RUN_EVENTS` (`<worktree>/.ap-run/events.jsonl`; excluded from snapshots and diffs). Allowed keys: `category` (`blocker`, `scope`, `note`, `silence`, or `evidence`), `summary` (one line, ≤ 200 chars), `blocking` (boolean), and optional `paths` (≤ 20 relative paths; no `..`, no absolute or `never_send` paths). Limits: 50 events and 64 KB; symlinks and malformed entries are rejected.
 
 ```sh
 # Blocker example
@@ -95,7 +99,11 @@ printf '%s\n' '{"category":"scope","summary":"Need to update shared helper calle
 `printf '%s\n' '{"category":"silence","summary":"Full test sweep","blocking":false,"seconds":1200}' >> "$AP_RUN_EVENTS"`
 Only the first `silence` event is honoured; it is capped at the run deadline and never extends it, ceilings or cancellation. If you start a background process, also run the foreground command that proves it finished before reporting `STATUS: DONE`.
 
+**Quoted counts and figures:** for every count, figure or measurement the report quotes (tests run, words, sizes, timings), append one `evidence` event with the exact command that produced it: `blocking` is `false`, `summary` is the quoted figure (≤ 200 chars), `command` is required (one line, ≤ 500 chars).
+`printf '%s\n' '{"category":"evidence","summary":"tests.test_parser: Ran 23 tests, OK","blocking":false,"command":"python3 -m unittest tests.test_parser"}' >> "$AP_RUN_EVENTS"`
+
 **Orchestrator rule:** `aa wait` surfaces accepted events in `events` and sets `blocked: true` whenever any accepted event has `blocking: true`. When `blocked: true`, hold landing until every blocking event is resolved (even if `status` is `ok`); a `scope` event never authorizes editing or landing extra paths on its own.
+`worker_status` is the last valid `STATUS:` line of the report (`done`, `blocked`, `stale_premise`, `partial`, `needs_source`), else `blocked` when an event blocks; `blocked`, `stale_premise` and `needs_source` also set `blocked: true`. `aa wait` truncates long reports (`report_truncated: true`); the full text is at `report_path`, or rerun with `--full-report`.
 
 ## Reading your limits
 

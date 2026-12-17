@@ -2,7 +2,7 @@
 id: AP-1027
 title: "Update skills and references for critical-path triage, shaped readiness, 2.1 preflight/resources, and model selection"
 name: "Align skills with critical-path rules"
-status: ready
+status: done
 class: standard
 depends: [AP-1023, AP-1025, AP-1026]
 files: [skills/orchestrate/SKILL.md, skills/triage/SKILL.md, skills/onboard/SKILL.md, skills/review/SKILL.md, references/prompt-standard.md, references/onboard.md]

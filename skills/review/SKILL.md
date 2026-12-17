@@ -17,7 +17,8 @@ You are given the task prompt/acceptance, the worktree diff or `diff_stat`, and 
 5. **Edge cases:** check error paths, boundary conditions, quoting, and cleanup.
 6. **Redaction ignore rule:** never flag `[line withheld]` placeholders (or `[line withheld: ...]`) as bugs, missing code, or incomplete edits. Judge only visible diff and prompt lines.
 7. **Gate-written / orchestrator-owned paths:** if the prompt lists paths that the project gate or orchestrator writes after the worker exits (e.g. generated baselines, restamps, indexes), never reject for those paths being untouched in the worker diff or rewritten by the gate.
-8. **Evidence-only findings:** every finding MUST cite an exact `path:line` from the diff and state the concrete failure mode. Speculative, unverified, or style-only objections are not `critical` or `important`.
+8. **Verifiable counts:** every count, figure or measurement quoted in the worker report or diff (tests run, sizes, timings, word counts) must carry the command that produced it, via an `evidence` run event or a report `VERIFY` line, and must match the snapshot or gate output. An unbacked or mismatched figure is `important`.
+9. **Evidence-only findings:** every finding MUST cite an exact `path:line` from the diff and state the concrete failure mode. Speculative, unverified, or style-only objections are not `critical` or `important`.
 
 ## Output
 
@@ -47,4 +48,4 @@ A review after a rework gets four inputs:
 3. the delta: the diff since the prior round, not the whole branch;
 4. the project's gate-written paths, so checklist item 7 applies.
 
-Judge the delta only. For each prior finding, state fixed or still open, with `path:line`. Do not reopen an accepted risk. A new finding must sit in the delta and meet item 8.
+Judge the delta only. For each prior finding, state fixed or still open, with `path:line`. Do not reopen an accepted risk. A new finding must sit in the delta and meet item 9.

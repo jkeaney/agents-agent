@@ -2,7 +2,7 @@
 id: AP-1028
 title: "Document 2.1 preflight, resource classes, plugin session reload, dual-plugin safety, and Delivery Profile template"
 name: "Document plugin reload and setup rules"
-status: blocked
+status: ready
 class: light
 depends: [AP-1027]
 files: [README.md, docs/install-and-update.md, templates/delivery-profile.md]
