@@ -1,7 +1,7 @@
 """`aa record`: record the outcome (landed, rework, abandoned) of a run."""
 from __future__ import annotations
 
-import json, math, subprocess, time
+import json, math, re, subprocess, time
 from contextlib import suppress
 from pathlib import Path
 
@@ -11,14 +11,24 @@ from .common import _fail, _resolve_run
 
 _UNMERGED_CODES = frozenset({"UU", "AA", "DD", "AU", "UA", "DU", "UD"})
 STOP_SETTLE_S = 15.0
-REWORK_CAUSES = ("package", "model", "environment", "other")
+REWORK_CAUSES = ("package", "stale_premise", "package_verify", "package_scope", "model", "environment", "other")
+PACKAGE_CAUSES = ("package", "stale_premise", "package_verify", "package_scope")
+GATE_STATUSES = ("pass", "fail", "remote_pass", "remote_fail", "skipped")
+HOLDABLE_STATES = ("exited", "held")
+_SUBTAG_RE = re.compile(r"^[a-z0-9_-]{1,32}$")
+_TEXT_MAX = 200
 
 
 def register(sub) -> None:
     p = sub.add_parser("record", help="record the outcome of a run (landed, rework, abandoned)")
     p.add_argument("run_id", metavar="RUN_OR_ITEM_ID", help="run id or item id")
-    p.add_argument("--outcome", required=True, choices=("landed", "rework", "abandoned"),
-                   help="final outcome for the run")
+    mode = p.add_mutually_exclusive_group(required=True)
+    mode.add_argument("--outcome", choices=("landed", "rework", "abandoned"), help="final outcome for the run")
+    mode.add_argument("--hold", metavar="REASON", default=None,
+                      help="park a finished run with a reason (<=200 chars) instead of recording an outcome")
+    p.add_argument("--subtag", default=None, metavar="TAG", help="optional finer cause tag ([a-z0-9_-], <=32 chars)")
+    p.add_argument("--gate-status", default=None, choices=GATE_STATUSES, help="external/remote gate result")
+    p.add_argument("--gate-note", default=None, metavar="TEXT", help="gate provenance note (<=200 chars)")
     p.add_argument("--notes", default=None, help="optional notes text or path to a notes file")
     p.add_argument("--cause", default=None, choices=REWORK_CAUSES,
                    help="root cause tag (required on rework)")
@@ -93,7 +103,41 @@ def _await_settle(repo: Path, run_id: str, timeout_s: float, poll_s: float = 0.0
         time.sleep(poll_s)
 
 
+def _validate_extras(args) -> str | None:
+    hold = getattr(args, "hold", None)
+    if hold is not None and (not hold.strip() or "\n" in hold or "\r" in hold or len(hold) > _TEXT_MAX):
+        return f"--hold needs a non-empty single-line reason of at most {_TEXT_MAX} characters"
+    note = getattr(args, "gate_note", None)
+    if note is not None and len(note) > _TEXT_MAX:
+        return f"--gate-note must be at most {_TEXT_MAX} characters"
+    subtag = getattr(args, "subtag", None)
+    if subtag is not None and not _SUBTAG_RE.match(subtag):
+        return "--subtag must match ^[a-z0-9_-]{1,32}$"
+    return None
+
+
+def _hold(args, repo: Path, rec: state.RunRecord) -> int:
+    if rec.state not in HOLDABLE_STATES or _is_live(rec):
+        return _fail(f"{rec.run_id}: cannot hold a run in state {rec.state} (only finished, unrecorded runs)", 2)
+    rec.state, rec.hold_reason = "held", args.hold
+    if getattr(args, "gate_status", None): rec.gate_status = args.gate_status
+    if getattr(args, "gate_note", None): rec.gate_note = args.gate_note
+    rec = state.patch_run(repo, rec, state.RECORD_FIELDS, recorded=True)
+    extra = {"hold_reason": rec.hold_reason}
+    if rec.gate_status: extra["gate_status"] = rec.gate_status
+    if rec.gate_note: extra["gate_note"] = rec.gate_note
+    state.append_log(repo, state.run_event(rec, "held", **extra))
+    payload = {"run_id": rec.run_id, "item_id": rec.item_id, "state": "held", "hold_reason": rec.hold_reason, "cleaned": False}
+    if args.json:
+        print(json.dumps(payload))
+    else:
+        print(f"{rec.run_id}: held ({rec.hold_reason})")
+    return 0
+
+
 def run(args) -> int:
+    if (bad := _validate_extras(args)) is not None:
+        return _fail(bad, 2)
     cause = getattr(args, "cause", None)
     if args.outcome == "rework" and not cause:
         return _fail(f"--outcome rework requires --cause ({', '.join(REWORK_CAUSES)})", 2)
@@ -102,6 +146,8 @@ def run(args) -> int:
     rec, err = _resolve_run(repo, args.run_id)
     if err is not None:
         return err
+    if getattr(args, "hold", None) is not None:
+        return _hold(args, repo, rec)
     if args.outcome == "landed" and rec.role == "reviewer":
         return _fail(f"{rec.run_id}: reviewer runs cannot land", 2)
 
@@ -134,6 +180,10 @@ def run(args) -> int:
     rec.outcome = args.outcome
     if notes:
         rec.notes = [*(rec.notes or []), notes]
+    if cause: rec.cause = cause
+    if getattr(args, "subtag", None): rec.subtag = args.subtag
+    if getattr(args, "gate_status", None): rec.gate_status = args.gate_status
+    if getattr(args, "gate_note", None): rec.gate_note = args.gate_note
     rec = state.patch_run(repo, rec, state.RECORD_FIELDS, recorded=True)
 
     extra = {"recorded": True}
@@ -141,6 +191,8 @@ def run(args) -> int:
         extra["notes"] = notes
     if cause:
         extra["cause"] = cause
+    for key in ("subtag", "gate_status", "gate_note"):
+        if getattr(rec, key): extra[key] = getattr(rec, key)
     if foreign:
         extra["foreign_host"] = rec.host
     if rec.diff_stat is not None:

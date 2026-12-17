@@ -292,6 +292,8 @@ class RunRecord:
     host: str | None = None
     scope_files: list[str] = field(default_factory=list); new_files: list[str] = field(default_factory=list)
     resources: list[str] = field(default_factory=list)
+    cause: str | None = None; subtag: str | None = None; hold_reason: str | None = None
+    gate_status: str | None = None; gate_note: str | None = None
 
 
 @contextmanager
@@ -412,7 +414,7 @@ def load_run(repo: Path, run_id: str) -> RunRecord:
 
 
 RECORDED_OUTCOMES = ("landed", "rework", "abandoned")
-RECORD_OWNED = ("state", "outcome", "notes")
+RECORD_OWNED = ("state", "outcome", "notes", "cause", "subtag", "hold_reason", "gate_status", "gate_note")
 RECORD_FIELDS = RECORD_OWNED
 HEARTBEAT_FIELDS = ("last_event_ts", "events_seen", "tool_calls", "usage", "usage_norm", "notes")
 SUPERVISOR_FIELDS = (
@@ -512,7 +514,11 @@ def foreign_live(repo: Path) -> list[RunRecord]:
 
 
 def pending_record(repo: Path) -> list[RunRecord]:
-    return [r for r in list_runs(repo) if r.state not in TERMINAL_STATES and r.state not in LIVENESS_STATES]
+    return [r for r in list_runs(repo) if r.state not in TERMINAL_STATES and r.state not in LIVENESS_STATES and r.state != "held"]
+
+
+def held_runs(repo: Path) -> list[RunRecord]:
+    return [r for r in list_runs(repo) if r.state == "held"]
 
 
 def run_event(rec: RunRecord, event: str, **extra) -> dict:
