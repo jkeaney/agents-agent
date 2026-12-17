@@ -12,7 +12,7 @@ from .executors import EXECUTORS
 from .quota import QuotaBook
 from .state import (LIVENESS_STATES, LOCK_GRACE_SECONDS, LockHeld, OrchestratorLock, _lock_is_live,
                     append_log, fingerprint_matches, foreign_live, in_flight, is_foreign, list_runs,
-                    pending_record, resource_occupancy, pid_alive, save_run, state_dir)
+                    pending_record, held_runs, resource_occupancy, pid_alive, save_run, state_dir)
 
 
 def _to_epoch(ts) -> float | None:
@@ -121,10 +121,12 @@ def status(repo, cfg: Config, now: float | None = None, driver: bool = False) ->
     live = in_flight(repo)
     rows = [_run_row(r, now) for r in live]
     pending = [_run_row(r, now) for r in pending_record(repo)]
+    held = [{"run_id": r.run_id, "item_id": r.item_id, "hold_reason": r.hold_reason,
+             "age_s": round(now - r.started, 1) if r.started else None} for r in held_runs(repo)]
     foreign = [{"run_id": r.run_id, "item_id": r.item_id, "host": r.host, "age_s": round(now - r.started, 1) if r.started else None}
                for r in foreign_live(repo)]
     occupancy = resource_occupancy(repo, cfg.limits.resources)
-    out = {"in_flight": rows, "pending_record": pending, "wip": len(rows), "wip_cap": cfg.limits.max_parallel,
+    out = {"in_flight": rows, "pending_record": pending, "held": held, "wip": len(rows), "wip_cap": cfg.limits.max_parallel,
            "queued": sum(r.state == "queued" for r in live), "resources": occupancy,
            "foreign": foreign, "orphans": supervisor.find_orphans(repo, now), "quota": _quota_section(repo, cfg, now),
            "roles": roles_section(cfg)}
@@ -162,6 +164,7 @@ def _account_headroom_label(q: dict) -> str:
 def format_compact(st: dict) -> str:
     q_parts = [f"{a}:{q['status']}({_account_headroom_label(q)})" for a, q in sorted(st["quota"].items())]
     pending_str = f" pending_record={len(st['pending_record'])}" if st.get("pending_record") else ""
+    held_str = f" held={len(st['held'])}" if st.get("held") else ""
     foreign_str = f" foreign={len(st['foreign'])}" if st.get("foreign") else ""
     queued_str = f" queued={st['queued']}" if st.get("queued") or st.get("resources") else ""
     res_str = (" resources=[" + ", ".join(f"{n}:{o['used']}/{o['limit']}" for n, o in st["resources"].items()) + "]") if st.get("resources") else ""
@@ -169,7 +172,7 @@ def format_compact(st: dict) -> str:
     r = st.get("roles")
     roles_str = "" if r is None else (f" roles=[orchestrator:{r['orchestrator'] or 'none'} workers:{len(r['workers'])} reviewers:{len(r['reviewers'])}]"
                                       + (f" review-gap:{','.join(r['review_gaps'])}" if r["review_gaps"] else ""))
-    return f"in_flight={st['wip']}/{st['wip_cap']}{queued_str}{pending_str}{foreign_str}{res_str} orphans={len(st['orphans'])} quota=[{', '.join(q_parts)}]{roles_str}{runs_str}"
+    return f"in_flight={st['wip']}/{st['wip_cap']}{queued_str}{pending_str}{held_str}{foreign_str}{res_str} orphans={len(st['orphans'])} quota=[{', '.join(q_parts)}]{roles_str}{runs_str}"
 
 
 def format_quota(st: dict, now: float | None = None) -> str:
