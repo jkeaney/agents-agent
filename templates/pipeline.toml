@@ -46,7 +46,13 @@
 # gate_written paths are excluded from worker snapshots. /device/ matches only at the root; device/ matches at any depth.
 # gate_written = []
 # worktree_setup = ""
+# require_scope = false  # true: refuse backlog items that declare no scope
+# profile = "docs/aa-profile.md"  # Delivery Profile path; unset auto-discovers docs/aa-profile.md, docs/delivery-profile.md, docs/ap-profile.md
 # Landing steps (commands run after each merge): see docs/ap-profile.md.
+
+# [limits.resources]
+# Named resource slots shared across parallel runs, e.g. a build lock or GPU:
+# build = 1
 
 # [roles]
 # orchestrator = "claude"  # account that drives; reserved for the driver unless [quota.<account>] says otherwise

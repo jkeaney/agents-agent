@@ -31,6 +31,98 @@ class CliAndDoctorTests(HermeticTestCase):
             code = cli.main(["--repo", str(self.repo), *argv])
         return code, out.getvalue(), err.getvalue()
 
+    def _doctor_without(self, missing):
+        import shutil
+        real = shutil.which
+        with mock.patch("shutil.which", side_effect=lambda n, *a, **k: None if n in missing else real(n, *a, **k)), \
+                mock.patch.dict(os.environ, {"HOME": str(self.repo)}):
+            code, out, err = self._run_cli("doctor", "--quick", "--json")
+        self.assertEqual(code, 0, err)
+        return json.loads(out)
+
+    def test_quick_doctor_fails_when_enabled_executor_binary_missing(self):
+        doc = self._doctor_without({"qwen"})
+        rows = {p["executor"]: p for p in doc["providers"]}
+        self.assertTrue({"claude", "codex", "agy", "qwen"} <= set(rows))
+        for row in rows.values():
+            self.assertTrue({"enabled", "installed", "executor", "status", "action", "ok"} <= set(row))
+        self.assertEqual((rows["qwen"]["enabled"], rows["qwen"]["installed"], rows["qwen"]["ok"]), (True, False, False))
+        self.assertFalse(doc["ok"])
+        self.assertTrue(any("qwen" in p for p in doc["problems"]))
+
+    def test_quick_doctor_codex_enabled_missing_is_problem_and_disabled_is_not(self):
+        cfg = self.repo / ".agent-pipeline.toml"
+        base = cfg.read_text()
+        cfg.write_text(base + '\n[accounts]\nenabled = ["qwen", "codex"]\n')
+        doc = self._doctor_without({"codex"})
+        row = next(p for p in doc["providers"] if p["executor"] == "codex")
+        self.assertEqual((row["enabled"], row["installed"], row["ok"]), (True, False, False))
+        self.assertFalse(doc["ok"])
+        self.assertTrue(any("codex" in p for p in doc["problems"]))
+        cfg.write_text(base + '\n[accounts]\nenabled = ["qwen"]\n')
+        doc2 = self._doctor_without({"codex"})
+        row2 = next(p for p in doc2["providers"] if p["executor"] == "codex")
+        self.assertEqual((row2["enabled"], row2["installed"]), (False, False))
+        self.assertFalse(any("codex" in p for p in doc2["problems"]))
+
+    def test_quick_doctor_unconfigured_missing_binaries_do_not_fail(self):
+        (self.repo / ".agent-pipeline.toml").unlink()
+        doc = self._doctor_without({"qwen", "agy", "claude", "codex"})
+        self.assertFalse(doc["has_config"])
+        self.assertEqual(doc["problems"], [])
+        self.assertTrue(doc["ok"])
+        self.assertTrue({"claude", "codex", "agy", "qwen"} <= {p["executor"] for p in doc["providers"]})
+
+    def test_doctor_warns_on_dual_plugins_and_reload(self):
+        with tempfile.TemporaryDirectory() as home_tmp:
+            reg = Path(home_tmp) / ".claude" / "plugins" / "installed_plugins.json"
+            reg.parent.mkdir(parents=True)
+            reg.write_text(json.dumps({"plugins": {
+                "agents-agent@agents-agent": [{"scope": "user", "installPath": "/x/a", "version": "9.9.9"}],
+                "agent-pipeline@agent-pipeline": [{"scope": "user", "installPath": "/x/b", "version": "1.0.0"}]}}))
+            with mock.patch.dict(os.environ, {"HOME": home_tmp}):
+                code, out, err = self._run_cli("doctor", "--quick", "--json")
+        self.assertEqual(code, 0, err)
+        warns = [f["text"] for f in json.loads(out)["findings"] if f["state"] == "warn" and "agents-agent:" in f["text"]]
+        self.assertTrue(warns, out)
+        self.assertIn("restart", warns[0])
+        self.assertIn("agent-pipeline", warns[0])
+
+    def test_stale_skill_wording_says_aa_cli(self):
+        self.assertNotIn("differ from ap CLI", (Path(cli.__file__).parent / "commands" / "doctor.py").read_text())
+
+    def test_project_profile_config_and_delivery_profile_discovery(self):
+        from agent_pipeline.config import load_config
+        cfg_path = self.repo / ".agent-pipeline.toml"
+        base = cfg_path.read_text()
+        self.assertIsNone(load_config(self.repo).project.profile)
+        for name in ("docs/aa-profile.md", "docs/delivery-profile.md", "docs/ap-profile.md"):
+            (self.repo / name).unlink(missing_ok=True)
+        doc = json.loads(self._run_cli("doctor", "--quick", "--json")[1])
+        self.assertIsNone(doc["delivery_profile"])
+        (self.repo / "docs").mkdir(exist_ok=True)
+        (self.repo / "docs/ap-profile.md").write_text("x")
+        (self.repo / "docs/delivery-profile.md").write_text("x")
+        doc = json.loads(self._run_cli("doctor", "--quick", "--json")[1])
+        self.assertEqual(doc["delivery_profile"], "docs/delivery-profile.md")
+        cfg_path.write_text(base + '\n[project]\nprofile = "docs/ap-profile.md"\n' if "[project]" not in base
+                            else base.replace("[project]", '[project]\nprofile = "docs/ap-profile.md"', 1))
+        self.assertEqual(load_config(self.repo).project.profile, "docs/ap-profile.md")
+        doc = json.loads(self._run_cli("doctor", "--quick", "--json")[1])
+        self.assertEqual(doc["delivery_profile"], "docs/ap-profile.md")
+        cfg_path.write_text(cfg_path.read_text().replace("docs/ap-profile.md", "docs/nope.md"))
+        doc = json.loads(self._run_cli("doctor", "--quick", "--json")[1])
+        self.assertEqual(doc["delivery_profile"], "docs/nope.md")
+        self.assertFalse(doc["ok"])
+        self.assertTrue(any("docs/nope.md" in p for p in doc["problems"]))
+
+    def test_template_pipeline_toml_parses_and_documents_keys(self):
+        import tomllib
+        text = (Path(__file__).resolve().parents[1] / "templates" / "pipeline.toml").read_text()
+        tomllib.loads(text)
+        for key in ("require_scope", "profile", "[limits.resources]"):
+            self.assertIn(key, text)
+
     def test_init_and_doctor_quick_json_in_messy_repo(self):
         (self.repo / ".agent-pipeline.toml").unlink()
         (self.repo / "TODO.md").write_text("- [ ] fix auth\n")
@@ -1072,7 +1164,8 @@ class CliAndDoctorTests(HermeticTestCase):
                 mock.patch.object(d, "_device", side_effect=dev), \
                 mock.patch.object(d, "_userns_blocked", return_value=blocked) as ub, \
                 mock.patch.object(d, "check_providers", return_value=rows), \
-                mock.patch.dict(os.environ, {"AP_STATE_HOME": "/st", "AP_WORKTREE_ROOT": "/wt"}):
+                mock.patch.object(d, "_cli_installed", return_value=True), \
+                mock.patch.dict(os.environ, {"AP_STATE_HOME": "/st", "AP_WORKTREE_ROOT": "/wt", "HOME": "/st"}):
             code, out, err = self._run_cli("doctor", "--json", *argv)
         self.assertEqual(code, 0, err)
         return json.loads(out), ub
@@ -1101,7 +1194,7 @@ class CliAndDoctorTests(HermeticTestCase):
 
     def test_doctor_container_sandbox_unavailable(self):
         doc, _ = self._doctor(blocked=True)
-        row = doc["providers"][0]
+        row = next(p for p in doc["providers"] if p["executor"] == "codex")
         self.assertFalse(row["ok"])
         self.assertEqual(row["status"], "sandbox unavailable")
         self.assertIn("references/providers.md", row["action"])
@@ -1110,12 +1203,12 @@ class CliAndDoctorTests(HermeticTestCase):
     def test_doctor_container_sandbox_override_keeps_codex_ok(self):
         with mock.patch.dict(os.environ, {"AP_CODEX_SANDBOX": "danger-full-access"}):
             doc, _ = self._doctor(blocked=True)
-        self.assertTrue(doc["providers"][0]["ok"])
+        self.assertTrue(next(p for p in doc["providers"] if p["executor"] == "codex")["ok"])
 
     def test_doctor_quick_skips_sandbox_check(self):
         doc, ub = self._doctor("--quick", blocked=True)
         ub.assert_not_called()
-        self.assertEqual(doc["providers"], [])
+        self.assertNotIn("sandbox unavailable", [p["status"] for p in doc["providers"]])
 
     def test_record_treats_a_launching_run_with_no_supervisor_pid_as_live(self):
         launching = state.RunRecord(
