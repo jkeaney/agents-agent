@@ -59,3 +59,7 @@ AP-978 through AP-989 landed. On 2026-12-16 origin main and v1.9.0 resolved to 3
 - [AP-991](items/AP-991-distribution.md) covers the PyPI name collision and optional publication. Decide the channel before announcing install instructions.
 
 Both are owner checklists excluded from automated dispatch. Follow the [release process](../docs/release-process.md) for any changed candidate. The unrelated filing freeze continues.
+
+## 2.1 soak alignment
+
+`AP-1019` through `AP-1030` address the `v2.0.1` two-day soak feedback across path preflight, named resource concurrency queues, structured `aa wait` worker statuses and full-report paths, `aa record --hold` and granular package rework causes, empirical per-class model routing and flat-plan quota draw, orchestrator activity telemetry, `aa doctor` binary/plugin checks, portable worker-safe `AGENTS.md` initialization, and critical-path wave triage. See the [2.1 alignment and wave dispatch plan](../docs/design/2026-12-17-2.1-soak-alignment.md).
