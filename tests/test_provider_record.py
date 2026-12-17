@@ -122,7 +122,11 @@ class ProviderRecordTests(HermeticTestCase):
                 return run.stdout
 
             doctor = json.loads(ap("doctor", "--json"))
-            self.assertEqual([(p["executor"], p["status"]) for p in doctor["providers"]], [("provider-test", "ok")])
+            rows = {p["executor"]: p for p in doctor["providers"]}
+            self.assertEqual((rows["provider-test"]["status"], rows["provider-test"]["enabled"]), ("ok", True))
+            self.assertEqual([e for e, p in rows.items() if p["enabled"]], ["provider-test"])
+            self.assertTrue({"claude", "codex", "agy", "qwen"} <= set(rows))
+            self.assertTrue(all(not rows[e]["enabled"] for e in ("claude", "codex", "agy", "qwen")))
             self.assertIn("in sync with the catalogue", ap("models", "check"))
 
             run_id = json.loads(ap("run", "Add the fixture", "--model", "provider-fixture"))["run_id"]

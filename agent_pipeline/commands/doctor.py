@@ -9,7 +9,7 @@ from urllib.parse import urlsplit
 from .. import __version__, init, models_check, status, worktree
 from .._resources import resource_dir
 from ..config import CONFIG_FILENAME, Config, ConfigError, ProfileCfg, load_config
-from ..executors import PROVIDERS, _binary, build_env, run_subprocess, spec_for
+from ..executors import PROVIDERS, _binary, build_env, program_of, run_subprocess, spec_for
 from ..quota import QuotaBook, quota_path
 from ..usage.agy import AGY_PROBE_TIMEOUT_S, AgyProbeError, probe_agy_usage
 from .common import _fail
@@ -100,6 +100,32 @@ def _plugin_files_changed(repo: Path) -> bool:
     return res.returncode == 1
 
 
+def _dual_plugins(repo: Path) -> bool:
+    """True when both agents-agent@* and legacy agent-pipeline@* installs apply to `repo` (user scope or this project)."""
+    try: plugins = json.loads((_claude_config_dir() / "plugins" / "installed_plugins.json").read_text(encoding="utf-8")).get("plugins")
+    except (OSError, ValueError, AttributeError): return False
+    if not isinstance(plugins, dict): return False
+    def applies(entries) -> bool:
+        for e in entries if isinstance(entries, list) else ():
+            if not isinstance(e, dict): continue
+            if e.get("scope") == "user": return True
+            if e.get("scope") in ("local", "project") and isinstance(e.get("projectPath"), str) and e["projectPath"]:
+                try:
+                    if Path(e["projectPath"]).resolve() == repo.resolve(): return True
+                except (OSError, ValueError): pass
+        return False
+    has = lambda prefix: any(isinstance(k, str) and k.startswith(prefix) and applies(v) for k, v in plugins.items())
+    return has("agents-agent@") and has("agent-pipeline@")
+
+
+def _check_dual_plugins(repo: Path) -> status.Finding | None:
+    if not _dual_plugins(repo): return None
+    return status.Finding(
+        "Both agents-agent and legacy agent-pipeline plugins are installed: invoke skills as `agents-agent:<skill>` to avoid mix-ups, "
+        "and remove the legacy plugin once the new one works. Plugin installs and updates only become visible after restarting "
+        "the Claude session (or reloading plugins).", "warn")
+
+
 def _check_installed_skills(repo: Path) -> status.Finding | None:
     installed = _installed_plugin_version(repo)
     if not installed: return None
@@ -117,7 +143,7 @@ def _check_installed_skills(repo: Path) -> status.Finding | None:
             f"Installed Claude plugin ({installed}) was cached from an older commit and the plugin files have changed since; "
             f"bump the version, then refresh with {update}.", "info")
     return status.Finding(
-        f"Installed Claude plugin skills ({installed}) differ from ap CLI ({__version__}); "
+        f"Installed Claude plugin skills ({installed}) differ from aa CLI ({__version__}); "
         f"refresh with {update}.",
         "info",
     )
@@ -202,6 +228,31 @@ def check_providers(cfg: Config) -> list[dict]:
     return out
 
 
+def _cli_installed(program: str) -> bool:
+    return shutil.which(_binary(program)) is not None
+
+
+def provider_table(cfg: Config, has_config: bool, quick: bool) -> list[dict]:
+    """Every built-in and profile provider with enabled/installed flags; --quick skips auth/network probes."""
+    enabled = list(dict.fromkeys(cfg.enabled_executors))
+    live = {} if quick else {r["executor"]: r for r in check_providers(cfg)}
+    names = list(dict.fromkeys([*PROVIDERS, *(p.executor for p in cfg.profiles.values()), *enabled]))
+    out = []
+    for ex in names:
+        on = ex in enabled
+        installed = _cli_installed(program_of(ex, cfg))
+        if on and ex in live: row = dict(live[ex])
+        elif on: row = {"executor": ex, "status": "ok" if installed else "unknown", "action": f"Run without --quick to check {ex} login.", "ok": True}
+        else: row = {"executor": ex, "status": "disabled", "action": f"Enable {ex} under [accounts] enabled to use it.", "ok": True}
+        row.update(executor=ex, enabled=on, installed=installed)
+        if on and not installed and has_config:
+            row.update(status="CLI not installed", ok=False, action=f"Install {program_of(ex, cfg)} using {PROVIDERS_DOC}.")
+        elif not installed and row["status"] in ("ok", "disabled"):
+            row.update(status="CLI not installed" if on else "disabled (CLI not installed)", ok=True)
+        out.append(row)
+    return out
+
+
 def _in_container() -> bool:
     return os.path.exists("/.dockerenv") or any(os.environ.get(v) for v in ("REMOTE_CONTAINERS", "CODESPACES", "DEVCONTAINER"))
 
@@ -261,11 +312,16 @@ def scan_candidate_backlogs(repo: Path) -> list[str]:
     return list(dict.fromkeys(found))
 
 
+_PROFILE_CANDIDATES = ("docs/aa-profile.md", "docs/delivery-profile.md", "docs/ap-profile.md")
+
+
 def repo_readiness(repo: Path, cfg: Config | None, has_config: bool) -> dict:
     detected_gate, candidates = init.discover_gate(repo), scan_candidate_backlogs(repo)
     configured_gate = cfg.project.gate if (has_config and cfg is not None) else None
+    configured = cfg.project.profile if (has_config and cfg is not None) else None
+    delivery = configured or next((n for n in _PROFILE_CANDIDATES if (repo / n).is_file()), None)
     return {"has_config": has_config, "configured_gate": configured_gate, "detected_gate": detected_gate,
-            "candidate_backlogs": candidates, "needs_onboarding": (not has_config) or (bool(candidates) and not configured_gate)}
+            "delivery_profile": delivery, "candidate_backlogs": candidates, "needs_onboarding": (not has_config) or (bool(candidates) and not configured_gate)}
 
 
 def register(sub) -> None:
@@ -299,13 +355,17 @@ def run(args) -> int:
             findings.append(status.Finding(f"[project] trunk = \"{cfg.trunk}\" in {CONFIG_FILENAME} does not resolve to a commit: set it to an existing branch"))
     skill_finding = _check_installed_skills(repo)
     if skill_finding is not None: findings.append(skill_finding)
+    dual_finding = _check_dual_plugins(repo)
+    if dual_finding is not None: findings.append(dual_finding)
+    if has_config and cfg.project.profile and not (repo / cfg.project.profile).is_file():
+        findings.append(status.Finding(f"[project] profile = \"{cfg.project.profile}\" in {CONFIG_FILENAME} does not exist: fix the path or remove it"))
     market_finding = _check_marketplace_path()
     if market_finding is not None: findings.append(market_finding)
     providers, quota_summary, drift_note = [], {}, None
     container = _in_container()
     if container: findings += _container_findings(repo)
+    providers = provider_table(cfg, has_config, args.quick)
     if not args.quick:
-        providers = check_providers(cfg)
         if container: _mark_codex_sandbox(providers)
         try:
             book, now = QuotaBook(repo, cfg.quota, readonly=True), time.time()
@@ -317,6 +377,7 @@ def run(args) -> int:
                     "Set quota.<account>.reserve_for_orchestrator to keep quota for the orchestrator.", "info"))
         except Exception: quota_summary = {}
         drift_note = status.models_note(cfg)
+    findings += [status.Finding(f"{p['executor']} CLI is not installed: {p['action']}") for p in providers if p["enabled"] and not p["installed"] and not p["ok"]]
     roles = status.roles_section(cfg, down={p["executor"] for p in providers if not p["ok"]})
     findings += [status.Finding(f"no reviewer from another provider for {a}", "warn") for a in roles["review_gaps"]]
     payload = {**_build_payload(repo, cfg, has_config, findings, providers, quota_summary, drift_note, container), "roles": roles}

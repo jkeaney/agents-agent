@@ -2,10 +2,10 @@
 id: AP-1025
 title: "Check missing provider CLIs on aa doctor --quick, list all providers, warn on dual plugins, and discover profile path"
 name: "Check missing binaries and dual plugins"
-status: ready
+status: done
 class: standard
 depends: [AP-1020]
-files: [agent_pipeline/commands/doctor.py, agent_pipeline/config.py, templates/pipeline.toml, tests/test_cli_and_doctor.py]
+files: [agent_pipeline/commands/doctor.py, agent_pipeline/config.py, templates/pipeline.toml, tests/test_cli_and_doctor.py, tests/test_ap18_upgrade.py, tests/test_provider_record.py]
 verify: "python3 -m unittest tests.test_cli_and_doctor"
 slot: none
 priority: P1

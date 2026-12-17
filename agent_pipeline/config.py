@@ -83,6 +83,7 @@ class ProjectCfg:
     gate_written: list[str] = field(default_factory=list)
     never_send_mode: str = "sparse"
     require_scope: bool = False
+    profile: str | None = None
 
 
 @dataclass(frozen=True)
@@ -142,7 +143,7 @@ _PROJECT_KEYS = {
     "models": ("allow_metered", "enabled", "disabled", "default_class"),
     "limits": ("max_parallel", "quota_backoff_s", "lock_wait_s", "resources",
                *(f"{unit}_{cls}" for unit in ("tokens", "minutes") for cls in DEFAULT_TOKEN_CEILINGS)),
-    "project": ("trunk", "gate", "never_send", "never_send_mode", "gate_written", "worktree_setup", "require_scope"),
+    "project": ("trunk", "gate", "never_send", "never_send_mode", "gate_written", "worktree_setup", "require_scope", "profile"),
     "quota": ("windows", "limits", "reserve_for_orchestrator", "reserve_at"),
     "roles": ("orchestrator", "workers", "reviewers"),
     "profiles": ("base_url", "key_env", "key_as", "model", "account", "models", "small_model",
@@ -369,10 +370,11 @@ def load_config(repo: Path, *, allow_missing: bool = False) -> Config:
     if (never_send_mode := proj_tbl.get("never_send_mode", "sparse")) not in ("sparse", "wall"):
         raise _ProjectSchemaError('project.never_send_mode must be "sparse" or "wall"')
     if not isinstance(require_scope := proj_tbl.get("require_scope", False), bool): raise ConfigError("project.require_scope must be a boolean")
+    if (profile := proj_tbl.get("profile")) is not None and (not isinstance(profile, str) or not profile.strip()): raise ConfigError("project.profile must be a non-empty string")
     project = ProjectCfg(proj_tbl.get("trunk") or "main", proj_tbl.get("gate"),
                          _str_list(proj_tbl.get("never_send", []), "project.never_send"),
                          proj_tbl.get("worktree_setup"),
-                         _str_list(proj_tbl.get("gate_written", []), "project.gate_written"), never_send_mode, require_scope)
+                         _str_list(proj_tbl.get("gate_written", []), "project.gate_written"), never_send_mode, require_scope, profile)
     cfg = Config(accounts, models_cfg, limits, project, enabled, _str_list(acct_tbl.get("keep_env", []), "keep_env"),
                  acct_tbl.get("claude_agent"), profiles, quota, _table(u_data, "report").get("timezone"),
                  data.get("schema", CURRENT_SCHEMA), roles_cfg)
