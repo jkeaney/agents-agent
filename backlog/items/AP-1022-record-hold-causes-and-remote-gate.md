@@ -2,7 +2,7 @@
 id: AP-1022
 title: "Add held run state with reason, granular package rework causes, and remote gate provenance to aa record"
 name: "Hold finished runs and split causes"
-status: blocked
+status: ready
 class: standard
 depends: [AP-1020]
 files: [agent_pipeline/commands/record.py, agent_pipeline/state.py, agent_pipeline/status.py, tests/test_record_hold_and_causes.py]

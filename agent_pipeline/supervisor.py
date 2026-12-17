@@ -17,7 +17,7 @@ from .quota import QuotaBook, append_own, parse_reset, window_from_text
 from .scoring.tokens import UNMEASURED, ceiling_tokens, normalise_usage, qwen_log_requests, qwen_log_stream_usage
 from .scoring.usage import overlap_count, window_share, window_snapshot
 from .selection.catalogue import load_catalogue
-from .state import (HEARTBEAT_FIELDS, LIVENESS_STATES, SUPERVISOR_FIELDS, RunRecord, append_log,
+from .state import (HEARTBEAT_FIELDS, LIVENESS_STATES, SUPERVISOR_FIELDS, ResourceSlots, RunRecord, append_log,
                     env_float as _env_float, is_foreign, list_runs,
                     load_run, patch_run, pid_alive,
                     pid_fingerprint, run_event, runs_dir as _runs_dir, save_run_preserving_outcome,
@@ -42,18 +42,49 @@ _TERM_SIGNALS = (signal.SIGTERM, signal.SIGINT)
 SYSTEM_CLOCK = SimpleNamespace(now=time.time, sleep=time.sleep)
 
 
+# This group leader is the stop target from queue entry through provider exit.
+# The private control socket carries duplicate flock descriptors and a final launch
+# grant. EOF before the grant means the supervisor died during preparation.
+def _resource_worker(control_fd, argv):
+    with socket.socket(fileno=control_fd) as control:
+        leases = []
+        try:
+            while True:
+                command, fds, _, _ = socket.recv_fds(control, 1, 1)
+                leases.extend(fds)
+                if command == b"G":
+                    break
+                if command != b"L" or len(fds) != 1:
+                    return 1
+            control.sendall(b"P")  # launch is being attempted
+            worker = subprocess.Popen(argv)
+            # If the supervisor died during spawn, keep the leases until exit.
+            with suppress(BrokenPipeError, ConnectionResetError):
+                control.sendall(struct.pack("!I", worker.pid))
+            code = worker.wait()
+        finally:
+            for fd in leases:
+                os.close(fd)
+    if code < 0:
+        if -code not in (signal.SIGKILL, signal.SIGSTOP):
+            signal.signal(-code, signal.SIG_DFL)
+        os.kill(os.getpid(), -code)
+    return code
+
+
 def spawn(repo, rec: RunRecord) -> None:
     env = os.environ.copy()
     env["PYTHONPATH"] = os.pathsep.join(filter(None, (str(PLUGIN_ROOT), env.get("PYTHONPATH"))))
     with open(_runs_dir(repo) / f"{rec.run_id}.log", "ab") as fh:
         proc = subprocess.Popen([sys.executable, "-P", "-m", "agent_pipeline.supervisor", str(repo), rec.run_id],
                                 stdin=subprocess.DEVNULL, stdout=fh, stderr=fh, env=env, start_new_session=True, cwd=str(repo))
+    rec.supervisor_pid = proc.pid
     _CHILDREN[proc.pid] = proc
     # Fingerprint the child at once and persist both together: a supervisor that dies before
     # its handshake is identified only by what this write recorded, and a pid without a
     # fingerprint cannot be told apart from an unrelated process that later reuses it.
     # The host goes in the same write: a pid without its host reads as local on every machine.
-    rec.supervisor_pid, rec.supervisor_fingerprint, rec.host = proc.pid, pid_fingerprint(proc.pid), socket.gethostname()
+    rec.supervisor_fingerprint, rec.host = pid_fingerprint(proc.pid), socket.gethostname()
     patch_run(repo, rec, ("supervisor_pid", "supervisor_fingerprint", "host"))
 
 
@@ -64,6 +95,15 @@ def _reap(pid: int | None) -> None:
 def _kill_group(proc: subprocess.Popen | None, pgid: int | None) -> None:
     procs.kill_group(pgid, proc)
     if proc is not None: proc.wait()
+
+
+def _launch_fingerprint(proc: subprocess.Popen, argv) -> dict | None:
+    """The new group leader's fingerprint, retried briefly while `ps` cannot see it yet."""
+    fp = group_fingerprint(proc.pid, argv)
+    for _ in range(19):
+        if fp is not None or proc.poll() is not None: break
+        time.sleep(0.05); fp = group_fingerprint(proc.pid, argv)
+    return fp
 
 
 def _group_has_members(pgid: int | None) -> bool:
@@ -488,6 +528,8 @@ class _Run:
         self.repo, self.run_id, self.clock = repo, run_id, clock
         self.proc: subprocess.Popen | None = None; self.reader: threading.Thread | None = None
         self.result_seen, self.wake = threading.Event(), threading.Event()
+        self.slots: ResourceSlots | None = None
+        self.control: socket.socket | None = None
 
     def _handshake(self) -> RunRecord:
         me, end = os.getpid(), time.time() + _env_float("AP_HANDSHAKE_S", HANDSHAKE_S)
@@ -512,7 +554,66 @@ class _Run:
         if self.reader is not None: self.reader.join(5)
         if self.proc and self.proc.stdout and (self.reader is None or not self.reader.is_alive()): self.proc.stdout.close()
 
+    def _release(self) -> None:
+        if self.control is not None: self.control.close()
+        if self.slots is not None: self.slots.release()
+
+    def _queue(self, rec, cfg, poll, argv, kwargs):
+        queued_at = self.clock.now()
+        if missing := [n for n in rec.resources if n not in cfg.limits.resources]:
+            rec.notes = [*(rec.notes or []), f"resource_undeclared: {', '.join(missing)} no longer in [limits.resources]; cap 1 used"]
+        self.slots = ResourceSlots(self.repo, cfg.limits.resources, rec.resources, holder=rec.run_id)
+        self.control, peer = socket.socketpair()
+        with peer:
+            entry = ("import sys; sys.path.insert(0, sys.argv[1]); "
+                     "from agent_pipeline.supervisor import _resource_worker; "
+                     "sys.exit(_resource_worker(int(sys.argv[2]), sys.argv[3:]))")
+            leader = [sys.executable, "-I", "-S", "-c", entry, str(PLUGIN_ROOT), str(peer.fileno()), *argv]
+            self.proc = subprocess.Popen(leader, pass_fds=(peer.fileno(),), **kwargs)
+        rec.pid = rec.pgid = self.proc.pid
+        rec.state = "queued"
+        rec.pgid_fingerprint = _launch_fingerprint(self.proc, leader)
+        save_run_preserving_outcome(self.repo, rec)
+        while self.proc.poll() is None and not self.slots.try_acquire():
+            self.clock.sleep(poll)
+        return max(0.0, self.clock.now() - queued_at)
+
+    def _grant(self, rec) -> str | None:
+        """Return a cancellation reason, or publish the confirmed provider PID."""
+        reason = "cancelled_queued"
+        try:
+            for fd in self.slots.descriptors:
+                socket.send_fds(self.control, [b"L"], [fd])
+            self.control.sendall(b"G")
+            with self.control.makefile("rb") as reply:
+                if reply.read(1) == b"P":
+                    reason = "cancelled_launch"
+                    pid_bytes = reply.read(4)
+                    if len(pid_bytes) == 4:
+                        rec.pid, = struct.unpack("!I", pid_bytes)
+                        return None
+        except (BrokenPipeError, ConnectionResetError):
+            pass
+        if self.proc.wait() != -signal.SIGKILL:
+            raise RuntimeError("resource worker failed before provider launch")
+        return reason
+
+    def _cancel_queue(self, rec, cfg, waited, reason):
+        self.proc.wait()
+        self._close_stdout()
+        self.proc = None
+        self._release()
+        rec.pid = rec.pgid = rec.pgid_fingerprint = None
+        rec.state, rec.outcome, rec.stop_reason, rec.ended = "exited", "cancelled", reason, self.clock.now()
+        detail = "no provider started" if reason == "cancelled_queued" else "provider launch interrupted"
+        rec.notes = [*(rec.notes or []), f"cancelled after queueing {waited:.0f}s for {', '.join(rec.resources)}; {detail}"]
+        self._snapshot_and_report(rec, cfg)
+        _settle(self.repo, rec, "end", ended=rec.ended, stop_reason=rec.stop_reason, queue_wait_s=round(waited, 3))
+
     def run(self) -> None:
+        self._run()
+
+    def _run(self) -> None:
         repo, rec = self.repo, self._handshake()
         grace, poll, cfg = _env_float("AP_RESULT_GRACE_S", RESULT_GRACE_S), _env_float("AP_POLL_S", POLL_S), load_config(repo, allow_missing=True)
         spec, brief_path = spec_for(rec.executor, cfg), Path(rec.brief_path)
@@ -528,8 +629,17 @@ class _Run:
             rec.state, rec.outcome, rec.ended = "exited", "auth", self.clock.now()
             _settle(repo, rec, "end", ended=rec.ended, missing_env=spec.profile.key_env); return
         if rec.executor == "claude" or spec.profile: env.pop("CLAUDE_CODE_EFFORT_LEVEL", None)
-        deadline = rec.deadline if rec.deadline > 0 else self.clock.now() + CLASS_DEADLINES.get(rec.cls, max(CLASS_DEADLINES.values()))
+        queue_wait = None
         stderr_path = _runs_dir(repo) / f"{rec.run_id}.stderr"
+        kwargs = dict(cwd=rec.worktree, env=env, stdout=subprocess.PIPE, start_new_session=True,
+                      text=True, encoding="utf-8", errors="replace")
+        if rec.resources:
+            with open(stderr_path, "wb") as errf, open_prompt_stdin(spec, brief_path) as inf:
+                queue_wait = self._queue(rec, cfg, poll, argv, dict(kwargs, stdin=inf, stderr=errf))
+            if self.proc.poll() == -signal.SIGKILL:
+                self._cancel_queue(rec, cfg, queue_wait, "cancelled_queued")
+                return
+        deadline = rec.deadline if rec.deadline > 0 else self.clock.now() + CLASS_DEADLINES.get(rec.cls, max(CLASS_DEADLINES.values()))
         rec.windows_start = self._snapshot(rec, spec, cfg, now=self.clock.now())
         if not rec.worktree or not Path(rec.worktree).is_dir(): raise RuntimeError(f"run {rec.run_id} has no worktree")
         meta_dir = Path(rec.worktree) / worktree.RUN_META_DIR
@@ -546,26 +656,40 @@ class _Run:
                 write_run_status(rec.worktree, run_status(now=now, started=started, deadline=deadline, ceiling=ceiling, source=source,
                                                           used=used, no_signal_s=no_signal_s, silence_at=silence_at[0]))
         self._status = status
+        if rec.resources:
+            budget = (rec.deadline - rec.started if rec.deadline > 0 and rec.started > 0
+                      else CLASS_DEADLINES.get(rec.cls, max(CLASS_DEADLINES.values())))
+            started, deadline = spawn_at, spawn_at + budget
         status(spawn_at, None)
-        with open(stderr_path, "wb") as errf, open_prompt_stdin(spec, brief_path) as inf:
-            self.proc = proc = subprocess.Popen(argv, cwd=rec.worktree, env=env, stdin=inf, stdout=subprocess.PIPE, stderr=errf,
-                                                start_new_session=True, text=True, encoding="utf-8", errors="replace")
-        spawned_at = self.clock.now()
-        rec.pid, rec.pgid, rec.state = proc.pid, proc.pid, "running"
-        rec.pgid_fingerprint = group_fingerprint(proc.pid, argv)
-        for _ in range(19):
-            if rec.pgid_fingerprint is not None or proc.poll() is not None: break
-            time.sleep(0.05); rec.pgid_fingerprint = group_fingerprint(proc.pid, argv)
-        save_run_preserving_outcome(repo, rec)
+        if rec.resources:
+            if reason := self._grant(rec):
+                self._cancel_queue(rec, cfg, queue_wait, reason)
+                return
+            spawned_at = self.clock.now()
+            rec.started = started = spawned_at
+            rec.deadline = deadline = started + budget
+            proc = self.proc
+        else:
+            with open(stderr_path, "wb") as errf, open_prompt_stdin(spec, brief_path) as inf:
+                self.proc = proc = subprocess.Popen(argv, stdin=inf, stderr=errf, **kwargs)
+            spawned_at = self.clock.now()
+            rec.pid = proc.pid
+            rec.pgid_fingerprint = _launch_fingerprint(proc, argv)
+        rec.pgid, rec.state = proc.pid, "running"
+        if rec.resources:
+            patch_run(repo, rec, (*SUPERVISOR_FIELDS, "started", "deadline"))
+        else:
+            save_run_preserving_outcome(repo, rec)
         append_log(repo, run_event(rec, "start", exit_code=rec.exit_code, session_id=rec.session_id,
-                                   usage=rec.usage, env_removed=env_removed, prompt_sha=rec.prompt_sha))
+                                   usage=rec.usage, env_removed=env_removed, prompt_sha=rec.prompt_sha,
+                                   **({"queue_wait_s": round(queue_wait, 3)} if queue_wait is not None else {})))
         signals = profile_signals(spec.profile) if spec.profile else None
         self.lines = _LineBuffer(rec.executor, signals=signals)
         self.reader = threading.Thread(target=self._reader, daemon=True); self.reader.start()
         result_at, stop, warned_ceiling = None, None, False
         runaway_at, silence = spawned_at + no_signal_s, None
         heartbeat_s, last_hb = _env_float("AP_HEARTBEAT_S", HEARTBEAT_S), spawned_at
-        while proc.poll() is None:
+        while stop is None and proc.poll() is None:
             now = self.clock.now()
             if (abort := self.lines.abort_reason) is not None: stop = abort; break
             if result_at is None and self.result_seen.is_set(): result_at = now
@@ -596,7 +720,9 @@ class _Run:
                 stop = "runaway"; rec.notes = [*(rec.notes or []), note]; break
             self.wake.wait(poll) if result_at is None else self.clock.sleep(poll)
         live_child = stop is None and _group_has_members(proc.pid)
-        _kill_group(proc, proc.pid); self._close_stdout()
+        _kill_group(proc, proc.pid)
+        self._release()
+        self._close_stdout()
         parsed, lines = self.lines.finish()
         if self.lines.truncated:
             rec.notes = [*(rec.notes or []), f"output_truncated: dropped {self.lines.truncated} line(s) over {MAX_LINE_BYTES} bytes"]
@@ -642,7 +768,7 @@ class _Run:
         if rec.usage_norm is not None: rec.usage_norm.update(ceiling=ceiling, ceiling_source=source)
         if (status := getattr(self, "_status", None)) is not None: status(now, total)
         rec.outcome = "error" if sig.kind == "busy" else sig.kind
-        if sig.kind not in ("quota", "auth") and stop in ("timeout", "runaway", "ceiling_exceeded"): rec.outcome = stop
+        if sig.kind not in ("quota", "auth") and stop in ("timeout", "runaway", "ceiling_exceeded", "cancelled"): rec.outcome = stop
         elif live_child and sig.kind == "ok" and parsed.work_in_flight is not False:
             rec.outcome = "incomplete"; rec.notes = [*(rec.notes or []), "incomplete: live child at exit"]
         book.record_run(spec.account, requests=requests, now=now, ok=rec.outcome == "ok"); rec.state = "exited"
@@ -666,14 +792,20 @@ class _Run:
         exc = sys.exc_info()[1]
         cause = "ap" if isinstance(exc, Exception) else "environment"
         interrupted = isinstance(exc, SystemExit) and exc.code in tuple(128 + s for s in _TERM_SIGNALS)
-        if self.proc is not None: _kill_group(self.proc, self.proc.pid)
+        # A queue leader already reaped during handoff can no longer identify
+        # our process group. Its PID may have been reused during preparation.
+        if self.proc is not None and (self.control is None or self.proc.returncode is None):
+            _kill_group(self.proc, self.proc.pid)
+        self._release()  # only once nothing of this run is left running in the slot
         self._close_stdout()
         with suppress(Exception):
             rec = load_run(self.repo, self.run_id)
             if rec.state in LIVENESS_STATES:
                 rec.state, rec.outcome, rec.ended = "failed", "supervisor_error", self.clock.now()
                 if interrupted: rec.stop_reason = "interrupted"
-                if self.proc is not None: rec.pid = rec.pgid = self.proc.pid
+                if self.proc is not None:
+                    rec.pgid = self.proc.pid
+                    rec.pid = rec.pid or self.proc.pid
                 if hasattr(self, "lines") and self.lines is not None:
                     with suppress(Exception):
                         parsed, _ = self.lines.finish()
