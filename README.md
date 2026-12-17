@@ -18,7 +18,10 @@ You describe a task and Claude (the orchestrator) writes a prompt for it. `aa ru
 - **Providers:** each through its own CLI and login. **Verified:** Claude, Codex and Agy (Gemini). **Experimental:** Qwen (interactive terminal login, no read-only auth check) and Kimi (`claude` profile with `KIMI_API_KEY`; its usage meter has a known limitation). See [references/providers.md](references/providers.md).
 - **Models:** `aa models list` shows the catalogue with price, context size and measured results. Routing picks a model by task size, or you pin one with `--model`.
 - **Isolation:** one worktree per run; files you list in `never_send` are withheld from workers.
-- **Limits:** per-provider quota windows, a cap on parallel runs, and a time and usage guard per run.
+- **Limits:** per-provider quota windows, a cap on parallel runs, named `[limits.resources]` slots (for example `build`, `audio`, `gate`) that queue runs by `max_parallel`, and a time and usage guard per run.
+- **Preflight:** `aa run` checks declared paths against the base ref and refuses overlap with in-flight runs' files.
+- **Routing:** per-class and empirical, with no brand rules: package and environment faults do not count against a model, and purpose-tier reference rates price unmeasured models.
+- **Visibility:** structured worker status, untruncated reports, evidence events, and an orchestrator token breakdown in `aa stats`.
 - **Reviews:** a reviewer run on a different account than the builder (`--role reviewer`), for risky changes.
 - **Projects:** any language. The test gate is a command you set in `.agent-pipeline.toml`.
 - **Where it runs:** macOS and Linux, or a dev container ([recipe](references/devcontainer.md)).
@@ -86,14 +89,14 @@ If `aa doctor --json` (or `aa doctor --quick --json`) reports `needs_onboarding:
 
 Run `aa --help` or `aa <verb> --help` for flags.
 
-- `aa init`: create a minimal `.agent-pipeline.toml` (from [templates/pipeline.toml](templates/pipeline.toml)).
-- `aa doctor`: check repo health, onboarding needs, crashes, stale installed skills, quota resets, and provider logins (`--quick --json` for fast 1-call preflight).
-- `aa run` (alias `build`): dispatch a worker in an isolated worktree (`--task-class`, `--prompt`, `--model`, `--role`, `--of`).
-- `aa wait`: block until a run finishes (`--next` collects the next completed run and prints JSON with `diff_stat`).
-- `aa record`: record a run's outcome (`--outcome landed` or `--outcome rework --cause <package|model|environment|other> --notes <file>`).
+- `aa init`: create a minimal `.agent-pipeline.toml` (from [templates/pipeline.toml](templates/pipeline.toml)). `aa init --agents` adds portable, path-free, `AP_RUN_ID`-guarded worker-safe instructions to `AGENTS.md`.
+- `aa doctor`: check repo health, onboarding needs, crashes, stale installed skills, quota resets, and provider logins. `--quick --json` is a fast preflight with binary checks only. The full run lists every provider, enabled or disabled, warns when both the `agents-agent` and legacy `agent-pipeline` plugins are active or a new session is needed to load plugin skills, and reports the discovered `delivery_profile` (`docs/aa-profile.md`, `docs/delivery-profile.md` or `docs/ap-profile.md`).
+- `aa run` (alias `build`): dispatch a worker in an isolated worktree (`--task-class`, `--prompt`, `--model`, `--role`, `--of`). Base-ref path preflight uses `--files`, `--new-file` and `--require-path` (and `[project] require_scope` when set), and refuses when files overlap an in-flight run. `--resource <name>` queues the run for a `[limits.resources]` slot, enforcing its `max_parallel`.
+- `aa wait`: block until a run finishes (`--next` collects the next completed run and prints JSON with `diff_stat`). Output adds structured `worker_status`, `report_path` (untruncated; `--full-report` prints it), `out_of_scope_paths`, `"evidence"` run events, `ceiling_used` / `ceiling_basis`, the `window_share` of quota drawn, and `cost_source`.
+- `aa record`: record a run's outcome (`--outcome landed`, `--outcome rework --cause <cause> --notes <file>`, or `--hold <reason>` for a run awaiting an external gate, dependency or owner call). Causes: `stale_premise`, `package_verify`, `package_scope`, `package`, `model`, `environment`, `other`; add `--subtag` to refine. `--gate-status` and `--gate-note` record the gate result.
 - `aa status`: show in-flight runs and current provider quota windows.
-- `aa models`: inspect, check drift against, or refresh the model catalogue (`list`, `check`, `refresh`); `aa models recommend` suggests a model and effort.
-- `aa stats`: report run counts, landings, token spend, and model performance.
+- `aa models`: inspect, check drift against, or refresh the model catalogue (`list`, `check`, `refresh`); `aa models recommend` suggests a model and effort by per-class empirical routing: package and environment faults are excluded, purpose-tier reference rates fill gaps, `unpriced` / `unmeasured` flags mark missing data, provider balance breaks ties, and reviewers inherit the builder's class.
+- `aa stats`: report run counts, landings, token spend, and model performance, plus a disjoint orchestrator activity token breakdown (`shaping_repair`, `dispatch`, `wait_poll`, `gate_verify`, `other`) and per-run `window_share`.
 
 ## Skills & References
 

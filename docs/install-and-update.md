@@ -25,6 +25,8 @@ claude plugin install agents-agent@agents-agent
 
 Plugin and marketplace names are `agents-agent`; you can confirm them in `.claude-plugin/marketplace.json` at the tag you install.
 
+Claude Code discovers newly installed or updated plugin skills only after you start a new Claude session (or reload plugins). Do this before expecting the skills to appear.
+
 ### Latest or pinned
 
 - **Pinned (recommended):** `@v2.0.1` stays on a named release. A plain Git URL has no "newest tag" shortcut, so you name the tag.
@@ -66,7 +68,10 @@ Names to tell apart (check `pipx list`; it prints the installed distribution and
 3. **Install `aa` alongside.** Run the pinned install above. The `ap` command stays in place and keeps reading the same config and state. Do not run `ap` and `aa` workers against the same project at the same time.
 4. **Add the new plugin in your real config** with the same two `claude plugin` commands. The old plugin and marketplace stay registered; use only one of the two plugins in a given project at a time.
 5. **Switch callers.** Replace `ap` with `aa` in scripts, `AGENTS.md` driver entries (re-run `aa init --agents`, which updates its marked block in place), CI and prompts.
-6. **Verify.** `aa --version`, `aa doctor` and `claude plugin list`. Doctor flags a plugin older than the command.
+6. **Start a new session.** Claude Code discovers newly installed or updated plugin skills only in a new Claude session (or after reloading plugins).
+7. **Verify.** `aa --version`, `aa doctor` and `claude plugin list`. Doctor flags a plugin older than the command.
+
+**Both plugins installed.** On a shared Claude config volume the legacy `agent-pipeline` skills and the `agents-agent` skills can both be present. Qualify skill invocations as `agents-agent:<skill>` (for example `agents-agent:orchestrate`) so you get the new ones. `aa doctor` warns when both plugins are active.
 
 Nothing further is required. Keep the old install for as long as you want; it is harmless while unused, and removing it is your own decision outside this guide. To go back, see Roll back below.
 
