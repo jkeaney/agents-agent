@@ -12,7 +12,7 @@ _READ_TOOLS = frozenset({"read", "grep", "glob", "read_file", "grep_search", "fi
 _EDIT_TOOLS = frozenset({"edit", "write", "edit_file", "write_file", "replace_file_content"})
 _BASH_TOOLS = frozenset({"bash", "shell", "exec_command"})
 _PATH_EXT_RE = re.compile(r".+\.[A-Za-z0-9]{1,8}$")
-_AP_REJECT_RE = re.compile(r"(?:^|[\s;&|(/`])ap(?:\s+--repo(?:=\S+|\s+\S+))*\s+(?:reject\b|record\b[^\n;&|]*--outcome(?:=|\s+)rework\b)")
+_AP_REJECT_RE = re.compile(r"(?:^|[\s;&|(/`])(?:ap|aa)(?:\s+--repo(?:=\S+|\s+\S+))*\s+(?:reject\b|record\b[^\n;&|]*--outcome(?:=|\s+)rework\b)")
 _USAGE_KEYS = ("input_tokens", "output_tokens", "cache_creation_input_tokens", "cache_read_input_tokens")
 _CACHE_READ_KEYS = ("cache_read", "cache_read_input_tokens", "cache_read_tokens", "cached_input_tokens", "cachedTokens")
 _int = lambda v: int(v) if is_number(v) and v >= 0 else 0
@@ -338,9 +338,17 @@ class _Tracker:
         self.worker_overlap_files: set[str] = set()
         self.turn_calls: dict[str, list[str | None]] = {}  # turn -> bash command (or None for other tools)
         self.turn_tokens: dict[str, int] = {}
+        self.turn_acc: dict[str, _RoleAcc] = {}
+        self._synth_turns = 0
 
     def add_orchestrator(self, tok: int, cr: int | None, cost_usd: float | None = None, turn_id: str | None = None) -> None:
-        if turn_id is not None: self.turn_tokens[turn_id] = self.turn_tokens.get(turn_id, 0) + tok
+        if turn_id is not None:
+            self.turn_tokens[turn_id] = self.turn_tokens.get(turn_id, 0) + tok
+            tid = turn_id
+        else:
+            self._synth_turns += 1
+            tid = f"__synth_{self._synth_turns}"
+        self.turn_acc.setdefault(tid, _RoleAcc()).add(tok, cr, cost_usd)
         self.orchestrator.add(tok, cr, cost_usd)
         self.orchestrator_tokens += tok
         if cr is not None:
@@ -567,15 +575,347 @@ def driver_session(repo: Path | str) -> tuple[str | None, dict]:
 _POLL_PREFIXES = ("ap wait", "ap status", "sleep")
 _CLI_NAMES = ("ap", "aa")
 _AA_POLL_PREFIXES = ("aa wait", "aa status")  # reported only when seen, so historical output keys are unchanged
+_ACTIVITY_BUCKETS = ("shaping_repair", "dispatch", "wait_poll", "gate_verify", "other")
+_CLI_REPO_FLAG = r"(?:\s+--repo(?:=(?:\"[^\"]*\"|'[^']*'|\S+)|\s+(?:\"[^\"]*\"|'[^']*'|\S+)))*"
+_DISPATCH_CMD_RE = re.compile(rf"(?:^|[\s;&|(/`])(?:ap|aa){_CLI_REPO_FLAG}\s+(?:run|build)\b")
+_RECORD_CMD_RE = re.compile(rf"(?:^|[\s;&|(/`])(?:ap|aa){_CLI_REPO_FLAG}\s+record\b")
+_GIT_VERIFY_RE = re.compile(r"(?:^|[\s;&|(/`])git(?:\s+-C\s+\S+)*\s+(?:merge|diff)\b")
+_TEST_RUNNER_RE = re.compile(r"(?:^|[\s;&|(/`])(?:pytest|unittest|ctest|cargo\s+test|go\s+test|npm\s+test)\b")
+
+
+_SHELL_KEYWORDS = frozenset(("{", "}", "!", "if", "then", "else", "elif", "do", "while", "until", "time"))
+_ASSIGN_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_]*=")
+
+
+def _shell_segments_legacy(cmd: str) -> list[list[str]]:
+    return _shell_scan_legacy(cmd)[0]
+
+
+def _shell_scan_legacy(cmd: str) -> tuple[list[list[str]], list[str]]:
+    """Simple commands of a shell line as unquoted word lists. Single pass; never executes or expands anything.
+
+    Splits on unquoted `; & | ( ) \\n` and backtick; drops comments, redirects with their targets, heredoc bodies,
+    leading `NAME=value` assignments and leading reserved words. Fails closed (returns []) on unterminated quotes
+    or a trailing backslash. Wrappers (`sudo`, `env`, `bash -c`) and quoted substitutions are deliberately opaque.
+    Also returns, per command, the raw unquoted separator text (operators and blanks) that preceded it."""
+    n, i = len(cmd), 0
+    out: list[list[str]] = []
+    ops: list[str] = []
+    sep: list[str] = []  # separator text since the last emitted command
+    words: list[tuple[str, bool, bool]] = []  # (text, bare, is_assignment)
+    buf: list[str] = []
+    lit: list[str] = []  # literal prefix before the first quote/escape, to recognise NAME= assignments
+    in_word = bare = redir = False
+    had_redir = False
+    ticks = 0  # unquoted backticks seen; an odd count is an unterminated substitution
+    heredoc = None  # None, or strip-tabs flag of a `<<` whose delimiter word is next
+    pending: list[tuple[str, bool]] = []  # heredoc (delimiter, strip_tabs) awaiting the next newline
+
+    def end_word():
+        nonlocal in_word, bare, redir, heredoc
+        if not in_word:
+            return
+        text, was_bare, assign = "".join(buf), bare, bool(_ASSIGN_RE.match("".join(lit)))
+        buf.clear(); lit.clear(); in_word = False; bare = True
+        if redir:
+            redir = False
+            if heredoc is not None:
+                pending.append((text, heredoc)); heredoc = None
+        else:
+            words.append((text, was_bare, assign))
+
+    def end_seg():
+        nonlocal redir, heredoc, had_redir
+        end_word()
+        redir, heredoc = False, None
+        k = 0
+        while k < len(words) and ((words[k][1] and words[k][0] in _SHELL_KEYWORDS) or words[k][2]):
+            k += 1
+        if k < len(words) or had_redir:
+            out.append([w[0] for w in words[k:]] if k < len(words) else ["<redirect>"])
+            ops.append("".join(sep)); sep.clear()
+        elif words:
+            sep.append("<dropped>")  # assignment/keyword-only command between operators
+        had_redir = False
+        words.clear()
+
+    def add(text: str, quoted: bool):
+        nonlocal in_word, bare
+        in_word = True
+        buf.append(text)
+        if quoted: bare = False
+        elif bare: lit.append(text)
+
+    bare = True
+    while i < n:
+        c = cmd[i]
+        if c == "\\":
+            if i + 1 >= n: return [], []
+            if cmd[i + 1] != "\n": add(cmd[i + 1], True)
+            i += 2
+        elif c == "'":
+            j = cmd.find("'", i + 1)
+            if j < 0: return [], []
+            add(cmd[i + 1:j], True); i = j + 1
+        elif c == '"':
+            add("", True); i += 1
+            while True:
+                if i >= n: return [], []
+                d = cmd[i]
+                if d == '"':
+                    i += 1; break
+                if d == "\\" and i + 1 < n and cmd[i + 1] in '"\\$`\n':
+                    if cmd[i + 1] != "\n": buf.append(cmd[i + 1])
+                    i += 2
+                else:
+                    buf.append(d); i += 1
+        elif c in " \t\r":
+            end_word(); i += 1
+            if sep and not words: sep.append(" ")
+        elif c == "\n":
+            end_seg(); sep.append(c); i += 1
+            while pending:  # skip heredoc bodies up to their delimiter line
+                delim, strip = pending.pop(0)
+                while i < n:
+                    j = cmd.find("\n", i)
+                    j = n if j < 0 else j
+                    line, i = cmd[i:j], j + 1
+                    if (line.lstrip("\t") if strip else line) == delim: break
+        elif c == "#" and not in_word:
+            while i < n and cmd[i] != "\n": i += 1
+        elif c in ";()`|" or (c == "&" and cmd[i + 1:i + 2] != ">"):
+            ticks += c == "`"
+            end_seg(); sep.append(c); i += 1
+        elif c in "<>&":
+            if in_word and bare and "".join(buf).isdigit():
+                buf.clear(); lit.clear(); in_word = False  # fd number of `2>file`
+            else:
+                end_word()
+            j = i
+            while j < n and cmd[j] in "<>&" and (cmd[j] != "&" or j == i or cmd[j - 1] in "<>"):
+                j += 1
+            op = cmd[i:j]
+            if j < n and cmd[j] in "&|" and op[-1] in "<>" and op != "&>": j += 1  # `>&`, `<&`, `>|`
+            if op == "<<": heredoc = cmd[j:j + 1] == "-"
+            if heredoc is not None and cmd[j:j + 1] == "-": j += 1
+            had_redir = True
+            redir, i = True, j
+        else:
+            add(c, False); i += 1
+    end_seg()
+    return ([], []) if ticks % 2 else (out, ops)
+
+
+def _shell_scan(cmd: str, depth: int = 0) -> tuple[list[list[str]], bool]:
+    segments, _, bad = _shell_scan_ops(cmd, depth)
+    return segments, bad
+
+
+_SUBST_BOUNDARY = "<subst>"  # separator before the first command of a substitution/heredoc: never an operator
+
+
+def _shell_scan_ops(cmd: str, depth: int = 0) -> tuple[list[list[str]], list[str], bool]:
+    """Extract bounded command substitutions before scanning the surrounding shell. Returns commands, the separator
+    text preceding each command, and whether the line was unresolved (fail closed)."""
+    if depth > 3 or len(cmd) > 4096:
+        return [], [], True
+    extra, extra_ops = [], []
+    result = []
+    i = 0
+    quote = None
+    parens = 0
+    pending = []
+    while i < len(cmd):
+        c = cmd[i]
+        if c == "\\" and quote != "'":
+            if i + 1 == len(cmd): return [], [], True
+            if cmd.startswith("\\$(", i) and quote is None: return [], [], True
+            result.append(cmd[i:i + 2]); i += 2; continue
+        if quote == "'":
+            result.append(c)
+            if c == "'": quote = None
+            i += 1; continue
+        if c == "'" and quote is None:
+            quote = c; result.append(c); i += 1; continue
+        if c == '"':
+            quote = None if quote == '"' else '"'
+            result.append(c); i += 1; continue
+        if c == '#' and quote is None and (i == 0 or cmd[i-1].isspace()):
+            j = cmd.find("\n", i)
+            if j < 0: result.append(cmd[i:]); break
+            result.append(cmd[i:j]); i = j; continue
+        if quote is None and cmd.startswith('<<', i) and not cmd.startswith('<<<', i):
+            m = re.match(r"<<(-?)(?:'([^']+)'|\"([^\"]+)\"|([A-Za-z_][A-Za-z0-9_]*))", cmd[i:])
+            if m:
+                pending.append((m.group(2) or m.group(3) or m.group(4), bool(m.group(1)), bool(m.group(2) or m.group(3))))
+                result.append(m.group(0)); i += len(m.group(0)); continue
+        if c == "\n" and quote is None and pending:
+            result.append(c); i += 1
+            for delimiter, strip, quoted in pending:
+                body = []
+                found = False
+                while i < len(cmd):
+                    j = cmd.find("\n", i)
+                    if j < 0: j = len(cmd)
+                    line = cmd[i:j]; i = min(j + 1, len(cmd))
+                    if (line.lstrip("\t") if strip else line) == delimiter:
+                        found = True; break
+                    body.append(line)
+                if not found: return [], [], True
+                if not quoted:
+                    # Heredoc text is expansion context, not a shell command.
+                    nested, nested_ops, bad = _extract_heredoc_subs("\n".join(body), depth)
+                    if bad: return [], [], True
+                    extra.extend(nested); extra_ops.extend(nested_ops)
+                result.append(delimiter + "\n")
+            pending.clear(); continue
+        if cmd.startswith('$((', i): return [], [], True
+        if cmd.startswith('$(', i) or c == '`':
+            is_tick = c == '`'; start = i + (1 if is_tick else 2)
+            j = start; level = 1; inner_quote = None; quote_stack = []
+            while j < len(cmd):
+                d = cmd[j]
+                if d == "\\" and inner_quote != "'": j += 2; continue
+                if d == "'" and inner_quote != '"': inner_quote = None if inner_quote else "'"; j += 1; continue
+                if d == '"' and inner_quote != "'": inner_quote = None if inner_quote else '"'; j += 1; continue
+                if is_tick:
+                    if d == '`' and inner_quote is None: break
+                elif inner_quote != "'":
+                    if cmd.startswith('$(', j):
+                        quote_stack.append(inner_quote); inner_quote = None; level += 1; j += 2; continue
+                    if d == ')' and inner_quote is None:
+                        level -= 1
+                        if not level: break
+                        inner_quote = quote_stack.pop()
+                j += 1
+            if j >= len(cmd): return [], [], True
+            nested, nested_ops, bad = _shell_scan_ops(cmd[start:j], depth + 1)
+            if bad: return [], [], True
+            extra.extend(nested); extra_ops.extend([_SUBST_BOUNDARY, *nested_ops[1:]][:len(nested)]); result.append('x'); i = j + 1; continue
+        if quote is None and c in '()':
+            parens += 1 if c == '(' else -1
+            if parens < 0: return [], [], True
+        result.append(c); i += 1
+    if quote or parens or pending: return [], [], True
+    base, base_ops = _shell_scan_legacy(''.join(result))
+    if any(seg and seg[0].startswith('$') for seg in base): return [], [], True
+    # A redirection without a command still performs shell activity.
+    if not base and not extra and re.search(r'(^|[;&|])\s*\d*[<>]', ''.join(result)):
+        base, base_ops = [['<redirect>']], [""]
+    return base + extra, base_ops + extra_ops, False
+
+
+def _extract_heredoc_subs(body: str, depth: int):
+    # Double-quote the body so only expansions, not its text, become commands.
+    escaped = body.replace('"', '\\"')
+    segments, ops, bad = _shell_scan_ops('echo "' + escaped + '"', depth)
+    return segments[1:], [_SUBST_BOUNDARY, *ops[2:]][:len(segments) - 1], bad
+
+
+def _shell_segments(cmd: str) -> list[list[str]]:
+    segments, unresolved = _shell_scan(cmd)
+    return [] if unresolved else segments
+
+
+def _command_matches(cmd: str, pattern: re.Pattern) -> bool:
+    segments, unresolved = _shell_scan(cmd)
+    if unresolved: return False
+    for seg in segments:
+        if seg:
+            normalized = [Path(seg[0]).name, *seg[1:]]
+            if pattern is _TEST_RUNNER_RE and re.fullmatch(r'python(?:[0-9]+(?:\.[0-9]+)*)?', normalized[0]) and len(normalized) > 2 and normalized[1] == '-m':
+                normalized = normalized[2:]
+            if pattern.match(' '.join(normalized)): return True
+    return False
+
+
+_CONTROL_OPS = (("seq", re.compile(r";[ \n]*|\n[ \n]*")), ("and", re.compile(r"&&[ \n]*")), ("or", re.compile(r"\|\|[ \n]*")),
+                ("pipe_all", re.compile(r"\|&[ \n]*")), ("pipe", re.compile(r"\|[ \n]*")), ("bg", re.compile(r"&[ \n]*")))
+
+
+def _control_op(sep: str) -> str | None:
+    """Kind of a single control operator (optionally followed by blank lines); None for anything else, e.g. a
+    syntax error (`&& &&`, `;;`), grouping/substitution boundaries or dropped assignment-only commands."""
+    return next((kind for kind, rx in _CONTROL_OPS if rx.fullmatch(sep)), None)
+
+
+def _ops_compatible(gate_op: str | None, line_op: str | None) -> bool:
+    # A `;`/newline gate step also runs under the stricter `&&`; every other operator must match exactly.
+    return gate_op is not None and (line_op == gate_op or (gate_op == "seq" and line_op == "and"))
+
+
+def _runs_gate(cmd: str, gate_norm: str) -> bool:
+    """True when the shell line runs the configured gate: the gate's own simple commands (scanned the same way, so
+    assignments and redirects in the gate are handled) appear contiguously among the line's resolved commands,
+    joined by the same control operators as in the gate (`&&` never matches `||`, `;`, `|` or `&`). Quoted text and
+    echo arguments never match; unresolved input on either side fails closed."""
+    gate_segs, gate_ops, bad = _shell_scan_ops(gate_norm)
+    if bad or not gate_segs or any(not g or g[0].startswith("<redirect") for g in gate_segs):
+        return False
+    segs, ops, bad = _shell_scan_ops(cmd)
+    if bad:
+        return False
+    n = len(gate_segs)
+    joins = [_control_op(op) for op in gate_ops[1:]]
+    return any(segs[i:i + n] == gate_segs
+               and all(_ops_compatible(g, _control_op(op)) for g, op in zip(joins, ops[i + 1:i + n]))
+               for i in range(len(segs) - n + 1))
+
+
+def _is_gate_verify_cmd(cmd: str | None, gate_norm: str | None) -> bool:
+    if not cmd:
+        return False
+    if gate_norm is not None and _runs_gate(cmd, gate_norm):
+        return True
+    return any(_command_matches(cmd, pattern) for pattern in (_RECORD_CMD_RE, _GIT_VERIFY_RE, _TEST_RUNNER_RE))
+
+
+def _classify_turn(calls: list[str | None], gate_norm: str | None) -> str:
+    if not calls:
+        return "other"
+    if all(_poll_kind(c) for c in calls):
+        return "wait_poll"
+    if any(c is not None and _command_matches(c, _DISPATCH_CMD_RE) for c in calls):
+        return "dispatch"
+    if any(_is_gate_verify_cmd(c, gate_norm) for c in calls):
+        return "gate_verify"
+    return "shaping_repair"
+
+
+def _orchestrator_activities(tracker: _Tracker, gate: str | None, landings: int) -> dict[str, dict]:
+    gate_norm = gate.strip() if gate and gate.strip() else None  # keep inner whitespace/newlines: the gate is scanned as shell
+    accs = {k: _RoleAcc() for k in _ACTIVITY_BUCKETS}
+    turns = {k: 0 for k in _ACTIVITY_BUCKETS}
+    for tid in set(tracker.turn_calls) | set(tracker.turn_acc):
+        bucket = _classify_turn(tracker.turn_calls.get(tid, []), gate_norm)
+        turns[bucket] += 1
+        if (tacc := tracker.turn_acc.get(tid)) is not None and tacc.total > 0:
+            accs[bucket].add(tacc.total, tacc.cache_read())
+    return {
+        k: {
+            "turns": turns[k],
+            "total": accs[k].total,
+            "cache_read": accs[k].cache_read(),
+            "remaining": accs[k].remaining(),
+            "per_landed_builder": round(accs[k].total / landings, 2) if landings > 0 else None,
+        }
+        for k in _ACTIVITY_BUCKETS
+    }
+
+
+def _poll_head(toks: list[str]) -> str | None:
+    if toks and Path(toks[0]).name in _CLI_NAMES: toks = [Path(toks[0]).name, *toks[1:]]
+    head = " ".join(toks[:2]) if toks[:1] in (["ap"], ["aa"]) else (toks[0] if toks else "")
+    return head if head in _POLL_PREFIXES + _AA_POLL_PREFIXES else None
 
 
 def _poll_kind(cmd: str | None) -> str | None:
+    """Poll kind of the first simple command, only when every command in the shell line is a poll/wait."""
     if not cmd: return None
-    try: toks = shlex.split(cmd)
-    except ValueError: toks = cmd.split()
-    if toks and Path(toks[0]).name in _CLI_NAMES: toks[0] = Path(toks[0]).name
-    head = " ".join(toks[:2]) if toks[:1] in (["ap"], ["aa"]) else (toks[0] if toks else "")
-    return head if head in _POLL_PREFIXES + _AA_POLL_PREFIXES else None
+    segs = _shell_segments(cmd)
+    if not segs: return None  # empty or unparseable: fail closed
+    kinds = [_poll_head(s) for s in segs]
+    return kinds[0] if all(kinds) else None
 
 
 def _withheld_paths(repo: Path, patterns: list[str], paths: set[str]) -> set[str]:
@@ -673,9 +1013,11 @@ def summarize_detail(repo: Path | str, since: str | float | int | None = None, c
             cfg = load_config(r, allow_missing=True)
         except Exception:
             cfg = None
-    over = _overhead(tracker, r, getattr(cfg, "gate_land", None), list(getattr(cfg, "never_send", None) or []))
+    gate_cmd = getattr(cfg, "gate_land", None)
+    over = _overhead(tracker, r, gate_cmd, list(getattr(cfg, "never_send", None) or []))
     detail = {
         **over,
+        "orchestrator_activities": _orchestrator_activities(tracker, gate_cmd, landings),
         "double_read_count_label": "repeat_read_count + worker_overlap.files",
         "scope": scope,
         "start_ts": log_since,

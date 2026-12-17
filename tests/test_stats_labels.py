@@ -219,3 +219,81 @@ class StatsLabelTests(HermeticTestCase):
         self.assertIn("cache_read=unknown", builder)
         self.assertIn("per_landed=unknown", builder)
         self.assertIn("unmeasured_runs=1", builder)
+
+    def test_stats_exposes_orchestrator_activities_in_json_and_text(self):
+        self.transcript.write_text("\n".join([
+            json.dumps({
+                "type": "assistant", "sessionId": "s-labels", "timestamp": "2026-12-01T10:00:00Z",
+                "message": {"id": "m1", "usage": {"input_tokens": 50, "output_tokens": 50, "cache_read_input_tokens": 100},
+                            "content": [{"type": "tool_use", "name": "Bash", "input": {"command": "aa run AP-1"}}]},
+            }),
+            json.dumps({
+                "type": "assistant", "sessionId": "s-labels", "timestamp": "2026-12-01T10:01:00Z",
+                "message": {"id": "m2", "usage": {"input_tokens": 20, "output_tokens": 10, "cache_read_input_tokens": 70},
+                            "content": [{"type": "tool_use", "name": "Bash", "input": {"command": "aa wait r1"}}]},
+            }),
+            json.dumps({
+                "type": "assistant", "sessionId": "s-labels", "timestamp": "2026-12-01T10:02:00Z",
+                "message": {"id": "m3", "usage": {"input_tokens": 30, "output_tokens": 20, "cache_read_input_tokens": 50},
+                            "content": [{"type": "tool_use", "name": "Bash", "input": {"command": "git diff"}}]},
+            }),
+            json.dumps({
+                "type": "assistant", "sessionId": "s-labels", "timestamp": "2026-12-01T10:03:00Z",
+                "message": {"id": "m4", "usage": {"input_tokens": 40, "output_tokens": 10, "cache_read_input_tokens": 150},
+                            "content": [{"type": "tool_use", "name": "Read", "input": {"file_path": "a.py"}}]},
+            }),
+            json.dumps({
+                "type": "assistant", "sessionId": "s-labels", "timestamp": "2026-12-01T10:04:00Z",
+                "message": {"id": "m5", "usage": {"input_tokens": 15, "output_tokens": 5, "cache_read_input_tokens": 30},
+                            "content": []},
+            }),
+        ]) + "\n", encoding="utf-8")
+        self._log("w-1", outcome="landed")
+
+        payload = self._json()
+        acts = payload["telemetry"]["orchestrator_activities"]
+        self.assertEqual(set(acts.keys()), {"shaping_repair", "dispatch", "wait_poll", "gate_verify", "other"})
+        self.assertEqual(acts["dispatch"]["total"], 200)
+        self.assertEqual(acts["wait_poll"]["total"], 100)
+        self.assertEqual(acts["gate_verify"]["total"], 100)
+        self.assertEqual(acts["shaping_repair"]["total"], 200)
+        self.assertEqual(acts["other"]["total"], 50)
+        self.assertEqual(sum(b["total"] for b in acts.values()), payload["telemetry"]["roles"]["orchestrator"]["total"])
+
+        code, out, err = self._run_cli()
+        self.assertEqual(code, 0, err)
+        self.assertIn("orchestrator activities:", out)
+        for name in ("shaping_repair", "dispatch", "wait_poll", "gate_verify", "other"):
+            self.assertIn(name, out)
+
+    def test_per_run_window_share_and_unpriced_in_json_and_text(self):
+        self._log("r-1", model="sonnet",
+                  window_share={"5h": 0.012, "weekly": None, "overlap": 0, "diagnostic": True})
+        self._log("r-2", model="gemini-4-carbon",
+                  window_share={"5h": 0.025, "weekly": 0.005, "overlap": 1, "diagnostic": True})
+        self._log("r-3", model="gemini-4-carbon", cost_usd=0.18,
+                  window_share={"5h": None, "overlap": 0, "diagnostic": True})
+        self._log("r-4", model="no-such-model")
+
+        payload = self._json("--runs")
+        by_id = {r["run_id"]: r for r in payload["runs"]}
+        self.assertEqual(by_id["r-1"]["window_share"], {"5h": 0.012})
+        self.assertFalse(by_id["r-1"]["unpriced"])
+        self.assertEqual(by_id["r-2"]["window_share"], {"5h": 0.025, "weekly": 0.005})
+        self.assertTrue(by_id["r-2"]["unpriced"])
+        self.assertIsNone(by_id["r-3"]["window_share"])
+        self.assertFalse(by_id["r-3"]["unpriced"])
+        self.assertIsNone(by_id["r-4"]["window_share"])
+        self.assertTrue(by_id["r-4"]["unpriced"])
+
+        code, out, err = self._run_cli("--runs")
+        self.assertEqual(code, 0, err)
+        lines = {line.strip().split()[0]: line for line in out.splitlines() if line.strip()}
+        self.assertIn("share=5h:1.2%", lines["r-1"])
+        self.assertNotIn("unpriced", lines["r-1"])
+        self.assertIn("share=5h:2.5%,weekly:0.5%", lines["r-2"])
+        self.assertIn("unpriced", lines["r-2"])
+        self.assertIn("share=-", lines["r-3"])
+        self.assertNotIn("unpriced", lines["r-3"])
+        self.assertIn("share=-", lines["r-4"])
+        self.assertIn("unpriced", lines["r-4"])

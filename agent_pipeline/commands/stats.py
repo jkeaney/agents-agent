@@ -17,8 +17,22 @@ def register(sub) -> None:
     p.add_argument("--json", action="store_true", help="emit JSON output")
 
 
-def _per_run_rows(runs: dict, starts: dict, since: float | None) -> list[dict]:
+def _clean_window_share(raw) -> dict[str, float] | None:
+    if not isinstance(raw, dict):
+        return None
+    cleaned = {k: round(float(v), 6) for k, v in raw.items()
+               if k not in ("overlap", "diagnostic") and is_number(v)}
+    return cleaned or None
+
+
+def _per_run_rows(runs: dict, starts: dict, since: float | None,
+                  events: list[dict] | None = None, catalogue: dict | None = None) -> list[dict]:
+    from ..selection.catalogue import load_catalogue
+    from ..selection.route import _resolve_model
     from ..telemetry import is_review_item, run_usage_detail
+    cat = load_catalogue() if catalogue is None else catalogue
+    raw_shares = {ev["run_id"]: ev["window_share"] for ev in (events or ())
+                  if isinstance(ev.get("run_id"), str) and isinstance(ev.get("window_share"), dict)}
     # A running worker may have a fingerprint before it has a settled attempt.
     per_run = {rid: {**ev, "first_ts": ev["ts"], "item": ev.get("item_id")}
                for rid, ev in starts.items()
@@ -30,20 +44,26 @@ def _per_run_rows(runs: dict, starts: dict, since: float | None) -> list[dict]:
         total, cache, remaining = run_usage_detail(r) if measured else (None, None, None)
         raw_usd = r.get("cost_usd")
         measured_usd = round(float(raw_usd), 6) if is_number(raw_usd) and raw_usd >= 0 else None
+        rid = r.get("run_id")
+        ws = _clean_window_share(raw_shares.get(rid) if rid in raw_shares else r.get("window_share"))
+        _, model_entry = _resolve_model(r, cat)
+        unpriced = (model_entry is None or not model_entry.price) and measured_usd is None
         rows.append({
-            "run_id": r.get("run_id"),
+            "run_id": rid,
             "item": r.get("item"),
             "class": r.get("task_class") or r.get("cls"),
             "model": r.get("model"),
             "effort": r.get("effort") or "default",
             "outcome": r.get("outcome"),
             "cause": r.get("cause"),
-            "prompt_sha": starts.get(r["run_id"], {}).get("prompt_sha"),
+            "prompt_sha": starts.get(rid, {}).get("prompt_sha"),
             "wall_s": round(r["wall_s"], 1) if isinstance(r.get("wall_s"), (int, float)) else None,
             "tokens": total,
             "cache_read_tokens": cache,
             "remaining_tokens": remaining,
             "measured_cost_usd": measured_usd,
+            "window_share": ws,
+            "unpriced": unpriced,
             "review": is_review_item(r.get("item")),
         })
     return rows
@@ -175,7 +195,7 @@ def run(args) -> int:
             worker_cache_read_tokens=detail["worker_cache_read_tokens"],
             landed_builders=detail["landed_builders"],
             **{k: detail[k] for k in ("repeat_reads", "repeat_reads_withheld", "repeat_read_count", "worker_overlap",
-                                     "polling", "gate_watch", "double_read_count_label")},
+                                     "polling", "gate_watch", "double_read_count_label", "orchestrator_activities")},
             roles=detail["roles"],
             totals=detail["totals"],
             legacy_tokens_per_landing=detail["legacy_tokens_per_landing"],
@@ -185,7 +205,7 @@ def run(args) -> int:
         run_rows = None
         if getattr(args, "runs", False):
             starts = {ev["run_id"]: ev for ev in events if ev["event"] == "start"}
-            run_rows = _per_run_rows(runs, starts, since_ts)
+            run_rows = _per_run_rows(runs, starts, since_ts, events=events)
     except Exception as exc:
         return _fail(str(exc), 2)
     windows = {"runs": f"since {args.since}" if since_ts is not None else "all time",
@@ -240,10 +260,12 @@ def run(args) -> int:
             split_s = (f" cache_read={_tok_text(r.get('cache_read_tokens'))} remaining={_tok_text(r.get('remaining_tokens'))}"
                        if isinstance(r.get("tokens"), int) else "")
             usd_s = f" usd=${r['measured_cost_usd']:.2f}" if isinstance(r.get("measured_cost_usd"), (int, float)) else ""
+            share_s = f" share={_share_text(r.get('window_share'))}"
+            unpriced_s = " unpriced" if r.get("unpriced") else ""
             cause_s = f" cause={r['cause']}" if r.get("cause") else ""
             review_s = " [review]" if r.get("review") else ""
             print(f"  {str(r.get('run_id') or '-'):<16} {str(r.get('item') or '-'):<12} {str(r.get('class') or '-'):<6} "
-                  f"{m:<26} {str(r.get('outcome') or '-'):<10} wall={wall_s:<6} tok={tok_s}{split_s}{usd_s}{cause_s}{review_s}")
+                  f"{m:<26} {str(r.get('outcome') or '-'):<10} wall={wall_s:<6} tok={tok_s}{split_s}{usd_s}{share_s}{unpriced_s}{cause_s}{review_s}")
 
     landed_b = t_stats.get("landed_builders", 0)
     tpl = t_stats.get("tokens_per_landing")
@@ -265,6 +287,14 @@ def run(args) -> int:
               f"(cache_read={_ratio_text(pl['cache_read'], landed_b)}, remaining={_ratio_text(pl['remaining'], landed_b)})  "
               f"measured_usd={_usd_text(role['measured_cost_usd'], pl['measured_cost_usd'], landed_b)}"
               + (f"  unmeasured_runs={role['unmeasured_runs']}" if role.get("unmeasured_runs") else ""))
+    if isinstance(acts := t_stats.get("orchestrator_activities"), dict):
+        print("  orchestrator activities:")
+        for name in ("shaping_repair", "dispatch", "wait_poll", "gate_verify", "other"):
+            if not isinstance(act := acts.get(name), dict):
+                continue
+            print(f"    {name:<15} turns={act['turns']:<4} total={act['total']:,}  "
+                  f"cache_read={_tok_text(act['cache_read'])}  remaining={_tok_text(act['remaining'])}  "
+                  f"per_landed={_ratio_text(act['per_landed_builder'], landed_b)}")
     print(f"  worker_tokens={t_stats.get('worker_tokens', 0):,}  "
           f"review_tokens={t_stats.get('review_tokens', 0):,}  "
           f"double_reads={t_stats.get('double_read_count', 0)}  "

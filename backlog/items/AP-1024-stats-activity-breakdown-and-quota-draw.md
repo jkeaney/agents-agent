@@ -2,7 +2,7 @@
 id: AP-1024
 title: "Report orchestrator tokens by activity and flat-plan per-run quota draw in aa stats"
 name: "Split driver tokens by activity"
-status: ready
+status: done
 class: standard
 depends: []
 files: [agent_pipeline/telemetry.py, agent_pipeline/commands/stats.py, tests/test_telemetry.py, tests/test_stats_labels.py]

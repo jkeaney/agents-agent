@@ -1092,3 +1092,367 @@ class BashTokenFsErrorTests(HermeticTestCase):
 
     def test_real_file_token_still_counted(self):
         self.assertIn("real.py", self._run("real.py"))
+
+
+class OrchestratorActivityTests(HermeticTestCase):
+    def setUp(self):
+        super().setUp()
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.repo = copy_repo(Path(tmp.name), name="repo")
+
+    def _msg(self, mid: str, ts: str, calls: list[tuple[str, dict]],
+             *, inp: int, out: int = 0, cache_read: int | None = None) -> dict:
+        usage = {"input_tokens": inp, "output_tokens": out}
+        if cache_read is not None:
+            usage["cache_read_input_tokens"] = cache_read
+        return {
+            "type": "assistant", "timestamp": ts,
+            "message": {
+                "id": mid, "usage": usage,
+                "content": [{"type": "tool_use", "name": n, "input": i} for n, i in calls],
+            },
+        }
+
+    def test_all_five_activity_buckets_and_conservation(self):
+        (self.repo / ".agent-pipeline.toml").write_text(
+            '[project]\ntrunk = "trunk"\ngate = "make check"\n', encoding="utf-8"
+        )
+        t0 = telemetry._parse_ts("2026-12-01T10:00:00Z")
+        append_log(self.repo, {"ts": t0 + 10, "event": "landed", "run_id": "b-1", "item_id": "AP-1"})
+        append_log(self.repo, {"ts": t0 + 20, "event": "landed", "run_id": "b-2", "item_id": "AP-2"})
+
+        recs = [
+            # wait_poll (2 turns, total=150, cache_read=100, remaining=50)
+            self._msg("w1", "2026-12-01T10:00:00Z", [("Bash", {"command": "aa wait r1"}), ("Bash", {"command": "sleep 5"})],
+                      inp=20, out=10, cache_read=70),
+            self._msg("w2", "2026-12-01T10:01:00Z", [("Bash", {"command": "/usr/local/bin/ap status --json"})],
+                      inp=10, out=10, cache_read=30),
+            # dispatch (2 turns, total=500, cache_read=350, remaining=150; dispatch wins over gate_verify)
+            self._msg("d1", "2026-12-01T10:02:00Z", [("Bash", {"command": "./bin/aa --repo /tmp/r run AP-1"})],
+                      inp=50, out=50, cache_read=200),
+            self._msg("d2", "2026-12-01T10:03:00Z", [("Bash", {"command": "cd /tmp && /usr/local/bin/ap build AP-2"}),
+                                                     ("Bash", {"command": "git diff"})],
+                      inp=40, out=10, cache_read=150),
+            # gate_verify (3 turns, total=400, cache_read=270, remaining=130)
+            self._msg("g1", "2026-12-01T10:04:00Z", [("Bash", {"command": "make check"})],
+                      inp=30, out=20, cache_read=100),
+            self._msg("g2", "2026-12-01T10:05:00Z", [("Bash", {"command": "aa record b-1 --outcome landed"})],
+                      inp=20, out=10, cache_read=70),
+            self._msg("g3", "2026-12-01T10:06:00Z", [("Bash", {"command": "python3 -m unittest tests.test_foo"}),
+                                                     ("Read", {"file_path": "a.py"})],
+                      inp=25, out=25, cache_read=100),
+            # shaping_repair (2 turns, total=350, cache_read=200, remaining=150)
+            self._msg("s1", "2026-12-01T10:07:00Z", [("Read", {"file_path": "src/app.py"}),
+                                                     ("Edit", {"file_path": "src/app.py"})],
+                      inp=60, out=40, cache_read=150),
+            self._msg("s2", "2026-12-01T10:08:00Z", [("Bash", {"command": "aa status"}),
+                                                     ("Read", {"file_path": "backlog/item.md"})],
+                      inp=20, out=30, cache_read=50),
+            # other (1 turn, total=100, cache_read=50, remaining=50)
+            self._msg("o1", "2026-12-01T10:09:00Z", [], inp=30, out=20, cache_read=50),
+        ]
+        tr = _jsonl(self.repo / "acts.jsonl", recs)
+        with mock.patch.dict(os.environ, {"AP_TRANSCRIPT": str(tr)}):
+            _, detail = telemetry.summarize_detail(self.repo)
+
+        acts = detail["orchestrator_activities"]
+        self.assertEqual(set(acts.keys()), {"shaping_repair", "dispatch", "wait_poll", "gate_verify", "other"})
+        self.assertEqual(acts["wait_poll"], {"turns": 2, "total": 150, "cache_read": 100, "remaining": 50, "per_landed_builder": 75.0})
+        self.assertEqual(acts["dispatch"], {"turns": 2, "total": 500, "cache_read": 350, "remaining": 150, "per_landed_builder": 250.0})
+        self.assertEqual(acts["gate_verify"], {"turns": 3, "total": 400, "cache_read": 270, "remaining": 130, "per_landed_builder": 200.0})
+        self.assertEqual(acts["shaping_repair"], {"turns": 2, "total": 350, "cache_read": 200, "remaining": 150, "per_landed_builder": 175.0})
+        self.assertEqual(acts["other"], {"turns": 1, "total": 100, "cache_read": 50, "remaining": 50, "per_landed_builder": 50.0})
+        self.assertEqual(sum(b["total"] for b in acts.values()), detail["roles"]["orchestrator"]["total"])
+
+    def test_activity_missing_cache_read_zero_landings_and_codex_conservation(self):
+        # Missing cache_read on one turn in shaping_repair -> None; empty buckets -> 0; 0 landings -> None ratio.
+        tr = _jsonl(self.repo / "partial.jsonl", [
+            self._msg("s1", "2026-12-01T10:00:00Z", [("Read", {"file_path": "a.py"})], inp=100, cache_read=50),
+            self._msg("s2", "2026-12-01T10:01:00Z", [("Edit", {"file_path": "a.py"})], inp=80, cache_read=None),
+        ])
+        with mock.patch.dict(os.environ, {"AP_TRANSCRIPT": str(tr)}):
+            _, detail = telemetry.summarize_detail(self.repo)
+        acts = detail["orchestrator_activities"]
+        self.assertEqual(acts["shaping_repair"], {
+            "turns": 2, "total": 230, "cache_read": None, "remaining": None, "per_landed_builder": None,
+        })
+        self.assertEqual(acts["dispatch"], {
+            "turns": 0, "total": 0, "cache_read": 0, "remaining": 0, "per_landed_builder": None,
+        })
+        self.assertEqual(sum(b["total"] for b in acts.values()), detail["roles"]["orchestrator"]["total"])
+
+        # Codex cumulative total_token_usage with separate tool calls: conservation still holds.
+        codex_tr = _jsonl(self.repo / "codex-acts.jsonl", [
+            {"type": "session_meta", "payload": {"cwd": str(self.repo)}},
+            {"type": "response_item", "timestamp": "2026-12-01T10:00:00Z",
+             "payload": {"type": "function_call", "name": "exec_command", "arguments": json.dumps({"cmd": "aa run AP-1"})}},
+            {"type": "item.completed", "timestamp": "2026-12-01T10:01:00Z",
+             "item": {"type": "command_execution", "command": "pytest -q"}},
+            {"type": "event_msg", "timestamp": "2026-12-01T10:02:00Z", "payload": {
+                "type": "token_count",
+                "info": {"total_token_usage": {"total_tokens": 900, "cached_input_tokens": 600}},
+            }},
+        ])
+        with mock.patch.dict(os.environ, {"AP_TRANSCRIPT": str(codex_tr)}):
+            _, c_detail = telemetry.summarize_detail(self.repo)
+        c_acts = c_detail["orchestrator_activities"]
+        self.assertEqual(c_acts["dispatch"]["turns"], 1)
+        self.assertEqual(c_acts["gate_verify"]["turns"], 1)
+        self.assertEqual(c_acts["other"]["total"], 900)
+        self.assertEqual(c_acts["other"]["cache_read"], 600)
+        self.assertEqual(c_acts["other"]["remaining"], 300)
+        self.assertEqual(sum(b["total"] for b in c_acts.values()), c_detail["roles"]["orchestrator"]["total"])
+
+    def test_configured_gate_in_compound_command_is_gate_verify(self):
+        (self.repo / ".agent-pipeline.toml").write_text(
+            '[project]\ntrunk = "trunk"\ngate = "make check"\n', encoding="utf-8"
+        )
+        cmds = ["cd repo && make check", "cd repo; make   check | tail -5", "make check 2>&1 && echo ok", "(cd repo && make check)"]
+        recs = [self._msg(f"c{i}", f"2026-12-01T10:0{i}:00Z", [("Bash", {"command": c})], inp=10) for i, c in enumerate(cmds)]
+        # Unrelated substrings must not match the gate.
+        recs += [
+            self._msg("n1", "2026-12-01T10:10:00Z", [("Bash", {"command": "make check-docs"})], inp=10),
+            self._msg("n2", "2026-12-01T10:11:00Z", [("Bash", {"command": "echo make check"})], inp=10),
+            self._msg("n3", "2026-12-01T10:12:00Z", [("Bash", {"command": "cmake check"})], inp=10),
+            self._msg("n4", "2026-12-01T10:13:00Z", [("Bash", {"command": "grep 'make check' README.md"})], inp=10),
+        ]
+        tr = _jsonl(self.repo / "compound.jsonl", recs)
+        with mock.patch.dict(os.environ, {"AP_TRANSCRIPT": str(tr)}):
+            _, detail = telemetry.summarize_detail(self.repo)
+        acts = detail["orchestrator_activities"]
+        self.assertEqual(acts["gate_verify"]["turns"], 4)
+        self.assertEqual(acts["shaping_repair"]["turns"], 4)
+        self.assertEqual(sum(b["total"] for b in acts.values()), detail["roles"]["orchestrator"]["total"])
+
+    def test_compound_poll_classification_requires_all_commands_polling(self):
+        (self.repo / ".agent-pipeline.toml").write_text(
+            '[project]\ntrunk = "trunk"\ngate = "make check"\n', encoding="utf-8"
+        )
+        cases = [  # (command, expected bucket)
+            ("sleep 1", "wait_poll"), ("sleep 30 && aa wait run-1", "wait_poll"), ("aa status; sleep 5", "wait_poll"),
+            ("sleep 2\naa status", "wait_poll"), ("FOO='a b' sleep 1", "wait_poll"), ("sleep 1 2>&1 | ap wait", "wait_poll"),
+            ("sleep 1 && make check", "gate_verify"), ("aa wait x; make check", "gate_verify"),
+            ("sleep 1 && aa run t.md", "dispatch"), ("aa status && ./bin/aa build", "dispatch"),
+            ("sleep 1 && ls", "shaping_repair"), ("aa wait x | head -3", "shaping_repair"),
+            ("echo 'sleep 1' && aa wait", "shaping_repair"), ("sleep 1 && echo \"unterminated", "shaping_repair"),
+        ]
+        for i, (cmd, bucket) in enumerate(cases):
+            with self.subTest(cmd=cmd):
+                tr = _jsonl(self.repo / f"cp{i}.jsonl", [self._msg("a", "2026-12-01T10:00:00Z", [("Bash", {"command": cmd})], inp=10)])
+                with mock.patch.dict(os.environ, {"AP_TRANSCRIPT": str(tr)}):
+                    _, detail = telemetry.summarize_detail(self.repo)
+                acts = detail["orchestrator_activities"]
+                self.assertEqual(acts[bucket]["turns"], 1, acts)
+                self.assertEqual(sum(b["turns"] for b in acts.values()), 1)
+        # A compound turn must not inflate the polling overhead counter either.
+        tr = _jsonl(self.repo / "cpo.jsonl", [self._msg("a", "2026-12-01T10:00:00Z", [("Bash", {"command": "sleep 1 && make check"})], inp=10)])
+        with mock.patch.dict(os.environ, {"AP_TRANSCRIPT": str(tr)}):
+            _, detail = telemetry.summarize_detail(self.repo)
+        self.assertEqual(detail["polling"]["turns"], 0)
+
+    def test_ap_reject_re_recognizes_aa_reject_and_rework(self):
+        recs = [
+            self._msg("r1", "2026-12-01T10:00:00Z", [("Bash", {"command": "aa reject run-1"})], inp=10),
+            self._msg("r2", "2026-12-01T10:01:00Z", [("Bash", {"command": "/usr/local/bin/aa --repo . record run-2 --outcome rework"})], inp=10),
+            self._msg("r3", "2026-12-01T10:02:00Z", [("Bash", {"command": "ap record run-3 --outcome=rework"})], inp=10),
+        ]
+        tr = _jsonl(self.repo / "rejects.jsonl", recs)
+        with mock.patch.dict(os.environ, {"AP_TRANSCRIPT": str(tr)}):
+            summary, _ = telemetry.summarize_detail(self.repo)
+        self.assertEqual(summary["rework_loops"], 3)
+
+    def test_gate_quoted_operator_and_environment_assignment(self):
+        self.assertFalse(telemetry._runs_gate('echo foo "&&" make check', 'make check'))
+        self.assertTrue(telemetry._runs_gate('ENV=1 make check', 'make check'))
+
+    # Spike matrix for the bounded shell scanner behind `_runs_gate`. Samples are only ever tokenized, never executed.
+    GATE = "make check"
+    GATE_TRUE = {
+        "plain": ["make check", "  make   check  ", "make check\n", "make\tcheck", "'make' \"check\"", 'ma"ke" check', 'make ch"eck"'],
+        "separators": [
+            "cd r && make check", "cd r||make check", "cd r;make check", "echo hi | make check", "cd r & make check",
+            "make check &", "(make check)", "(cd r && make check)", "cd r&&make check", "make check&&echo ok",
+            "make check;", "make check &&", "&& make check", "echo a |& make check", "echo a;; make check",
+        ],
+        "newlines": [
+            "make check\necho ok", "echo hi\nmake check", "echo hi\n\nmake check\n", "echo hi\r\nmake check",
+            "echo a \\\n&& make check", "ma\\\nke check", "echo ok # c\nmake check",
+        ],
+        "keywords": [
+            "{ make check; }", "if true; then make check; fi", "if make check; then echo ok; fi",
+            "for f in a; do make check; done", "while true; do make check; done", "! make check", "time make check",
+        ],
+        "assignments": [
+            "A=1 B=2 make check", "ENV=1 make check", 'FOO="a b" make check', "FOO='a b' make check",
+            "FOO=a\\ b make check", 'FOO="a && b" make check', 'FOO="a b"; make check', 'FOO="a b" BAR=2 make check',
+            'FOO="a b" && make check', "FOO= make check", 'FOO="$(echo x)" make check',
+        ],
+        "quotes_escapes": [
+            'echo a"&&"b; make check', 'echo "a\\"b" && make check', "echo 'a;b' && make check", 'echo "a\\\\" && make check',
+            "echo \"it's\" && make check", "echo 'say \"hi' && make check", 'echo "a # b" && make check',
+            "echo a\\ b && make check", "echo $'x' && make check",
+        ],
+        "redirections": [
+            "make check >out", "make check > out", "make check 2>&1", "make check &>log", "make check &>>log",
+            "make check >&2", "make check 2>/dev/null | tail -5", "> out make check", "make > out check",
+            "make check < in", "make check <<< hi", "make check 1>out 2>err", "make check |& tee log",
+            "make check >| out", "make check >> out && echo ok", "cat <<EOF\nhi\nEOF\nmake check",
+            "cat <<-EOF\n\thi\n\tEOF\nmake check", "make check <(echo x)",
+        ],
+        "substitution_and_comments": ['echo "$(make check)"', "echo $(make check)", "echo `make check`", "make check # comment", "make check #x"],
+    }
+    GATE_FALSE = {
+        "quoted_operators_and_escapes": [
+            'echo foo "&&" make check', 'echo "a && make check"', 'echo a"&&"make check', "echo \\&\\& make check",
+            "echo a \\; make check", "echo 'a;b' make check", 'echo "a" ; "make check"', '"make check"', "echo then make check",
+            "echo { make check }", '"FOO=1" make check',
+        ],
+        "assignments_alone": ['X="a b" echo make check', "X=1", "FOO=a\\ b echo make check", 'X="a b"'],
+        "lookalikes": [
+            "make check-docs", 'make check"-docs"', "cmake check", "/usr/bin/make check", "make check extra", "make",
+            "check", "make checks", "make; check", "make\ncheck", "make check#x", "make FOO=1 check",
+        ],
+        "echo_grep_redirect_target": [
+            "echo make check", "echo make check > f", "echo hi > make check", "echo hi >> make check", "echo hi 2> make check",
+            "grep 'make check' README.md", "grep -n \"make check\" docs/*.md",
+        ],
+        "comments": ["# make check", "echo ok # && make check", "echo ok #make check", "echo ok\n# make check"],
+        "heredoc_bodies": [
+            "cat <<EOF\nmake check\nEOF", "cat <<'EOF'\nmake check\nEOF", "cat <<-EOF\n\tmake check\n\tEOF",
+            "cat > f <<EOF\nmake check\nEOF\necho done",
+        ],
+        "unrecognized_wrappers": ["sudo make check", "env FOO=1 make check", "bash -c 'make check'", 'sh -c "make check"'],
+        "malformed": [
+            "", "   ", "\n", '"', "'", 'make "check', "make 'check", "make check\\", 'echo "a\\', "make check; echo 'x", "make check `",
+        ],
+    }
+
+    def test_diagnostic_matrix(self):
+        cases = [('sleep 1', 'wait_poll'), ('sleep 30 && aa wait r', 'wait_poll'), ('sleep $(aa wait x)', 'wait_poll'), ('sleep `aa wait x`', 'wait_poll'), ('sleep "$(aa wait x)"', 'wait_poll'), ("sleep '$(ls)'", 'wait_poll'), ('sleep 1 2>&1 | ap wait', 'wait_poll'), ('aa wait >/dev/null 2>&1', 'wait_poll'), ('sleep 1 # $(make check)', 'wait_poll'), ('aa wait "$(rm -rf /)"', 'shaping_repair'), ('sleep "$(make check)"', 'gate_verify'), ('sleep "$(aa run t.md)"', 'dispatch'), ('sleep 1 > "$(rm x)"', 'shaping_repair'), ('sleep 1 <<EOF\n$(make check)\nEOF', 'gate_verify'), ("sleep 1 <<'EOF'\n$(make check)\nEOF", 'wait_poll'), ('sleep 1 <<< "$(make check)"', 'gate_verify'), ('sleep 1 "`rm x`"', 'shaping_repair'), ('sleep "a$(b)c"', 'shaping_repair'), ('sleep "${X:-$(make check)}"', 'gate_verify'), ('sleep "$(sleep "$(ls)")"', 'shaping_repair'), ('echo "$(make check)"', 'gate_verify'), ('x="$(make check)"', 'gate_verify'), ('x=$(make check)', 'gate_verify'), ('echo "$(echo "$(make check)")"', 'gate_verify'), ('echo "$(cd r && make check)"', 'gate_verify'), ('echo \\$(make check)', 'shaping_repair'), ("echo '$(make check)'", 'shaping_repair'), ('echo "\\$(make check)"', 'shaping_repair'), ('v="$(aa run x)"', 'dispatch'), ('echo "$(make check"', 'shaping_repair'), ('echo $(make check', 'shaping_repair'), ('make check)', 'shaping_repair'), ('sleep 1 \\', 'shaping_repair'), ("echo 'unterminated", 'shaping_repair'), ('sleep $((1+2))', 'shaping_repair'), ('sleep 1 $VAR', 'wait_poll'), ('$CMD', 'shaping_repair'), ('sudo make check', 'shaping_repair'), ("bash -c 'make check'", 'shaping_repair'), ('sleep 1 <(ls)', 'shaping_repair')]
+        self.assertEqual(len(cases), 40)
+        actual = [telemetry._classify_turn([cmd], self.GATE) for cmd, _ in cases]
+        for (cmd, expected), bucket in zip(cases, actual):
+            with self.subTest(cmd=cmd):
+                self.assertEqual(bucket, expected)
+        self.assertEqual(sum(bucket == "wait_poll" and expected != "wait_poll" for (_, expected), bucket in zip(cases, actual)), 0)
+
+    # Configured gates that themselves contain shell syntax; samples are only tokenized, never executed.
+    COMPLEX_GATES = {
+        "cd r && make check": (
+            ["cd r && make check", "cd  r&&make check", "echo hi; cd r && make check && echo ok", 'echo "$(cd r && make check)"'],
+            ["make check", "cd r", "echo 'cd r && make check'", 'echo "cd r && make check"', "cd s && make check",
+             # Control operators are part of the gate: `&&` must not match `||`, `;`, `|`, `&` or a newline.
+             "cd r || make check", "cd r||make check", "cd r; make check", "cd r | make check", "cd r |& make check",
+             "cd r & make check", "cd r\nmake check", "cd r && && make check", "cd r ;&& make check", "(cd r) && make check",
+             "cd r `x` make check"],
+        ),
+        "CI=1 make check": (
+            ["CI=1 make check", "make check", "FOO=2 make check", "echo hi && CI=1 make check"],
+            ["echo CI=1 make check", "make check extra", "echo 'CI=1 make check'"],
+        ),
+        "make check > out.log 2>&1": (
+            ["make check > out.log 2>&1", "make check", "make check >/dev/null"],
+            ["echo make check > out.log", "make check-docs > out.log"],
+        ),
+        "FOO='a  b' make test | tail -5": (
+            ["FOO='a  b' make test | tail -5", "make test | tail -5"],
+            ["make test", "tail -5", "make test | tail -6", "echo \"make test | tail -5\"", "make test || tail -5",
+             "make test && tail -5", "make test; tail -5", "make test |& tail -5", "make test\ntail -5"],
+        ),
+        "make lint\nmake test": (
+            ["make lint\nmake test", "make lint && make test", "make lint; make test", "make lint\n\nmake test"],
+            ["make test && make lint", "make lint", "echo make lint; make test", "make lint || make test",
+             "make lint | make test", "make lint & make test", "make lint;; make test"],
+        ),
+    }
+
+    def test_configured_gate_with_shell_syntax_is_recognized(self):
+        for gate, (positives, negatives) in self.COMPLEX_GATES.items():
+            for cmd in positives:
+                with self.subTest(gate=gate, cmd=cmd, expect=True):
+                    self.assertIs(telemetry._runs_gate(cmd, gate), True)
+                    self.assertEqual(telemetry._classify_turn([cmd], gate), "gate_verify")
+            for cmd in negatives:
+                with self.subTest(gate=gate, cmd=cmd, expect=False):
+                    self.assertIs(telemetry._runs_gate(cmd, gate), False)
+                    self.assertEqual(telemetry._classify_turn([cmd], gate), "shaping_repair")
+
+    def test_configured_gate_keeps_dispatch_and_poll_precedence(self):
+        gate = "cd r && make check"
+        self.assertEqual(telemetry._classify_turn(["cd r && make check && aa run t.md"], gate), "dispatch")
+        self.assertEqual(telemetry._classify_turn(["sleep 1", "cd r && make check"], gate), "gate_verify")
+        self.assertEqual(telemetry._classify_turn(["aa wait x"], gate), "wait_poll")
+        # Unresolvable gates never match and never raise.
+        for bad in ("cd r && 'make", "make check)", "echo $(make check", "$CMD", "&&", ">out"):
+            self.assertIs(telemetry._runs_gate("cd r && make check", bad), False)
+
+    def test_configured_gate_end_to_end_activity_bucket(self):
+        (self.repo / ".agent-pipeline.toml").write_text(
+            '[project]\ntrunk = "trunk"\ngate = "CI=1 make check > out.log 2>&1"\n', encoding="utf-8"
+        )
+        tr = _jsonl(self.repo / "cg.jsonl", [self._msg("a", "2026-12-01T10:00:00Z", [("Bash", {"command": "CI=1 make check > out.log 2>&1"})], inp=10)])
+        with mock.patch.dict(os.environ, {"AP_TRANSCRIPT": str(tr)}):
+            _, detail = telemetry.summarize_detail(self.repo)
+        self.assertEqual(detail["orchestrator_activities"]["gate_verify"]["turns"], 1)
+
+    def test_shell_activity_regressions(self):
+        cases = {
+            "wait_poll": ['sleep "$(aa wait x)"', "aa wait >/dev/null 2>&1", "sleep '$(ls)'"],
+            "gate_verify": ['sleep "$(make check)"', 'echo "$(make check)"', 'x="$(make check)"', 'echo "$(echo "$(make check)")"', 'sleep 1 <<EOF\n$(make check)\nEOF'],
+            "dispatch": ['sleep "$(aa run x)"'],
+            "shaping_repair": ['aa wait "$(rm x)"', 'sleep 1 > "$(rm x)"', r'echo \$(make check)', 'echo $(make check', 'make check)', 'echo "aa run x"', 'echo pytest', '>out', 'sleep 1; >out', 'sleep $((1+2))', '$CMD'],
+        }
+        cases["shaping_repair"].extend([
+            "sleep $(echo $(echo $(echo $(aa wait x))))",
+            "sleep " + "x" * 100000,
+        ])
+        for expected, commands in cases.items():
+            for cmd in commands:
+                with self.subTest(cmd=cmd):
+                    self.assertEqual(telemetry._classify_turn([cmd], self.GATE), expected)
+
+    def test_gate_shell_scanner_matrix(self):
+        counts = {True: 0, False: 0}
+        for expected, table in ((True, self.GATE_TRUE), (False, self.GATE_FALSE)):
+            for group, samples in table.items():
+                counts[expected] += len(samples)
+                for cmd in samples:
+                    with self.subTest(group=group, cmd=cmd):
+                        self.assertIs(telemetry._runs_gate(cmd, self.GATE), expected)
+        self.assertEqual((counts[True], counts[False]), (sum(map(len, self.GATE_TRUE.values())), sum(map(len, self.GATE_FALSE.values()))))
+
+    def test_shell_segments_preserve_quote_context(self):
+        seg = telemetry._shell_segments
+        self.assertEqual(seg('FOO="a b" make check'), [["make", "check"]])
+        self.assertEqual(seg('echo a"&&"b; make check'), [["echo", "a&&b"], ["make", "check"]])
+        self.assertEqual(seg('echo "a\\"b" && x'), [["echo", 'a"b'], ["x"]])
+        self.assertEqual(seg("echo a\\ b\nls"), [["echo", "a b"], ["ls"]])
+        self.assertEqual(seg("ls 2>&1 | wc"), [["ls"], ["wc"]])
+        self.assertEqual(seg("make check &>log"), [["make", "check"]])
+        self.assertEqual(seg('echo "unterminated'), [])
+
+    def test_runs_gate_never_raises_and_fails_closed(self):
+        import itertools
+        alphabet = ["a", " ", "'", '"', "\\", ";", "&", "|", "<", ">", "(", "#", "\n", "=", "$", "`"]
+        for n in range(1, 5):
+            for combo in itertools.product(alphabet, repeat=n):
+                self.assertIsInstance(telemetry._runs_gate("".join(combo), self.GATE), bool)
+        self.assertFalse(telemetry._runs_gate("make check", ""))
+        self.assertFalse(telemetry._runs_gate("make check", "'"))
+
+    def test_gate_matrix_end_to_end_counts_gate_verify_turns(self):
+        (self.repo / ".agent-pipeline.toml").write_text(
+            '[project]\ntrunk = "trunk"\ngate = "make check"\n', encoding="utf-8"
+        )
+        positives = [c for g in self.GATE_TRUE.values() for c in g]
+        negatives = [c for g in self.GATE_FALSE.values() for c in g if c.strip()]
+        recs = [self._msg(f"m{i}", f"2026-12-01T{10 + i // 60:02d}:{i % 60:02d}:00Z", [("Bash", {"command": c})], inp=10)
+                for i, c in enumerate(positives + negatives)]
+        tr = _jsonl(self.repo / "matrix.jsonl", recs)
+        with mock.patch.dict(os.environ, {"AP_TRANSCRIPT": str(tr)}):
+            _, detail = telemetry.summarize_detail(self.repo)
+        acts = detail["orchestrator_activities"]
+        self.assertEqual(acts["gate_verify"]["turns"], len(positives))
+        self.assertEqual(acts["gate_verify"]["turns"] + acts["shaping_repair"]["turns"], len(positives) + len(negatives))
+        self.assertEqual(sum(b["total"] for b in acts.values()), detail["roles"]["orchestrator"]["total"])
