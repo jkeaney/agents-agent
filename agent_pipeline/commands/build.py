@@ -5,7 +5,7 @@ import hashlib, json, re, socket, sys, time, uuid
 from contextlib import suppress
 from pathlib import Path
 
-from .. import supervisor, worktree
+from .. import state, supervisor, worktree
 from ..config import CLASS_DEADLINES, Config, ConfigError, normalize_task_class
 from ..executors import codex_sandbox, default_effort_for, spec_for
 from ..selection.catalogue import load_catalogue
@@ -34,6 +34,9 @@ def register(sub) -> None:
     p.add_argument("--of", default=None, metavar="RUN_OR_ITEM", help="with --role reviewer: the builder run to review")
     p.add_argument("--lane", default=None, help="specialist lane, recorded only: " + "|".join(LANES))
     p.add_argument("--reason", default=None, help="why a model was named by hand, recorded only: code matching [a-z0-9_-]{1,32}")
+    p.add_argument("--files", action="append", default=None, metavar="PATHS", help="existing repo-relative paths in scope (repeatable or comma-separated)")
+    p.add_argument("--new-file", dest="new_file", action="append", default=None, metavar="PATHS", help="repo-relative paths the task may create (repeatable or comma-separated)")
+    p.add_argument("--require-path", dest="require_path", action="append", default=None, metavar="PATHS", help="extra existing paths (verify scripts, fixtures) that must exist at the base (repeatable or comma-separated)")
 
 
 def _read_text(raw: str, *, from_file_flag: bool = False,
@@ -87,6 +90,40 @@ def _resolve_model(repo: Path, cfg: Config, model_arg: str | None, effort_arg: s
     eff = effort_arg or rec_effort or chosen.default_effort or default_effort_for(chosen.executor)
     if eff == "default": eff = default_effort_for(chosen.executor)
     return chosen.executor, chosen.model_id, (spec.account if spec.profile else chosen.account), (eff if effort_arg and effort_arg != "default" else automatic_effort(eff)), explore, basis, route_reason
+
+
+def _declared(cfg: Config, args, attr: str, flag: str) -> list[str]:
+    """Normalised, de-duplicated paths from a repeatable, comma-separated flag; ValueError names the bad one."""
+    out: list[str] = []
+    for value in getattr(args, attr, None) or []:
+        for token in value.split(","):
+            try: path = worktree.scope_path(token.strip(), cfg.never_send)
+            except ValueError as exc: raise ValueError(f"{flag}: {exc}") from None
+            if path not in out: out.append(path)
+    return out
+
+
+_nested = lambda a, b: a == b or a.startswith(b + "/") or b.startswith(a + "/")
+
+
+def _check_scope(repo: Path, cfg: Config, base_ref: str | None, base_sha: str, files: list[str], new: list[str], required: list[str]) -> str | None:
+    """First reason this task package is stale or overlaps a live run, or None. Reads only; writes nothing."""
+    at = f"{base_ref or cfg.trunk} ({base_sha})"
+    if files or new or required:
+        types = worktree.tree_types(repo, base_sha)
+        for flag, paths in (("--files", files), ("--require-path", required)):
+            if missing := next((p for p in paths if p not in types), None): return f"{flag} path {missing} does not exist at {at}"
+        for path in new:
+            if path in types and path not in files: return f"--new-file path {path} already exists at {at}"
+            parts = path.split("/")
+            for i in range(1, len(parts)):
+                if types.get(prefix := "/".join(parts[:i]), "tree") != "tree": return f"--new-file path {path}: parent {prefix} is not a directory at {at}"
+    mine = files + [p for p in new if p not in files]
+    for other in state.in_flight(repo):
+        theirs = [*(other.scope_files or ()), *(other.new_files or ())]
+        if clash := [p if p in theirs else f"{p} (overlaps {next(t for t in theirs if _nested(p, t))})" for p in mine if any(_nested(p, t) for t in theirs)]:
+            return f"{other.run_id} is in flight on overlapping path(s): {', '.join(clash)}"
+    return None
 
 
 def _prior_rework(repo: Path, item_id: str | None) -> RunRecord | None:
@@ -155,6 +192,17 @@ def run(args) -> int:
         notes = None
     if notes: prompt = f"## Rework Notes\n{notes}\n\n---\n\n{prompt}"
 
+    try: files, new, required = (_declared(cfg, args, attr, flag) for attr, flag in (("files", "--files"), ("new_file", "--new-file"), ("require_path", "--require-path")))
+    except ValueError as exc: return _fail(str(exc), 2)
+    if role == "worker" and cfg.project.require_scope and not (files or new):
+        return _fail("project.require_scope is set: pass at least one --files or --new-file path", 2)
+    base_ref = args.base if args.base is not None else (builder.branch if builder is not None else prior.branch if prior is not None else None)
+    try: base_sha = worktree._resolve_base(repo, cfg, base_ref)
+    except (RuntimeError, OSError) as exc: return _fail(str(exc).splitlines()[0] if str(exc) else exc.__class__.__name__, 2)
+    try: refusal = _check_scope(repo, cfg, base_ref, base_sha, files, new, required)
+    except (RuntimeError, OSError) as exc: return _fail(str(exc).splitlines()[0] if str(exc) else exc.__class__.__name__, 2)
+    if refusal is not None: return _fail(refusal, 2)
+
     task_class = normalize_task_class(args.task_class or cfg.models.default_class or "medium")
     prompt_tokens_est = max(1, len(prompt) // 4)
     exclude = {prior.model} if (args.model is None and prior is not None and prior.model) else None
@@ -162,10 +210,9 @@ def run(args) -> int:
     try: executor, model_id, account, effort, explore, basis, route_reason = _resolve_model(repo, cfg, args.model, args.effort, task_class, prompt_tokens_est, exclude=exclude, pool_exclude=pool_exclude, none_reason=none_reason)
     except (KeyError, ConfigError, ValueError) as exc: return _fail(str(exc), 2)
 
-    base_ref = args.base if args.base is not None else (builder.branch if builder is not None else prior.branch if prior is not None else None)
     run_id = f"run-{time.strftime('%Y%m%d-%H%M%S')}-{uuid.uuid4().hex[:6]}"
     try:
-        wt_path, base_sha = worktree.create(repo, cfg, run_id, external=True, base=base_ref)
+        wt_path, base_sha = worktree.create(repo, cfg, run_id, external=True, base=base_sha)
     except (RuntimeError, OSError, worktree.WorktreeExists, worktree.SetupFailed, worktree.BaseMismatch) as exc:
         return _fail(str(exc).splitlines()[0] if str(exc) else exc.__class__.__name__, 2)
     briefs_dir = state_dir(repo) / "briefs"; briefs_dir.mkdir(parents=True, exist_ok=True)
@@ -181,7 +228,7 @@ def run(args) -> int:
         prev_run=prior.run_id if prior is not None else None, prompt_sha=prompt_sha, role=role,
         reviews=builder.run_id if builder is not None else None,
         independent=(account != builder_account) if builder is not None else None,
-        lane=lane, reason=reason, host=socket.gethostname(),
+        lane=lane, reason=reason, host=socket.gethostname(), scope_files=files, new_files=new,
     )
     save_run(repo, rec)
     try:

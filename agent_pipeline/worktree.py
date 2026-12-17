@@ -132,6 +132,31 @@ def _filtered_base(repo: Path, base: str, patterns: list[str]) -> tuple[str, byt
         return _git(repo, *_IDENT, "commit-tree", tree, "-m", "ap: filtered base"), matched
 
 
+def tree_types(repo: Path, base_sha: str) -> dict[str, str]:
+    """Every path in the git tree at `base_sha` (directories included) mapped to its type: blob, tree or commit."""
+    res = subprocess.run(["git", "-C", str(repo), "ls-tree", "-r", "-t", "-z", base_sha], capture_output=True)
+    if res.returncode != 0: raise RuntimeError(f"git ls-tree failed in {repo}: {res.stderr.decode(errors='replace').strip()}")
+    types = {}
+    for entry in filter(None, res.stdout.split(b"\0")):
+        meta, path = entry.split(b"\t", 1)
+        types[os.fsdecode(path)] = meta.split(b" ")[1].decode("ascii")
+    return types
+
+
+def scope_path(raw: str, never_send: list[str] | tuple[str, ...] = ()) -> str:
+    """Normalise a declared task path to repo-relative POSIX form, or raise ValueError saying why it is unsafe."""
+    if not raw.strip(): raise ValueError("empty path")
+    if "\\" in raw or "\0" in raw: raise ValueError(f"{raw!r}: backslashes and NUL bytes are not allowed")
+    if raw.startswith("/"): raise ValueError(f"{raw}: absolute paths are not allowed")
+    segments = raw.split("/")
+    if ".." in segments: raise ValueError(f"{raw}: '..' segments are not allowed")
+    if not (norm := "/".join(seg for seg in segments if seg not in ("", "."))): raise ValueError(f"{raw}: not a path inside the repository")
+    if is_run_meta(norm): raise ValueError(f"{raw}: {RUN_META_DIR} is reserved for run metadata")
+    if never_send and (_matches_any(norm, never_send) or _never_send_matches(list(never_send), norm.encode() + b"\0")):
+        raise ValueError(f"{raw}: matches never_send")
+    return norm
+
+
 def _wall_unsupported(repo: Path, base: str) -> str | None:
     """One-line reason wall mode cannot handle this base's tree, or None."""
     result = subprocess.run(["git", "-C", str(repo), "ls-tree", "-r", "-z", base], capture_output=True, check=True)

@@ -290,6 +290,7 @@ class RunRecord:
     role: str = "worker"; reviews: str | None = None; independent: bool | None = None
     lane: str | None = None; reason: str | None = None
     host: str | None = None
+    scope_files: list[str] = field(default_factory=list); new_files: list[str] = field(default_factory=list)
 
 
 def role_fields(rec: RunRecord) -> dict:
