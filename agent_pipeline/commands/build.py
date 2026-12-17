@@ -36,6 +36,7 @@ def register(sub) -> None:
     p.add_argument("--reason", default=None, help="why a model was named by hand, recorded only: code matching [a-z0-9_-]{1,32}")
     p.add_argument("--files", action="append", default=None, metavar="PATHS", help="existing repo-relative paths in scope (repeatable or comma-separated)")
     p.add_argument("--new-file", dest="new_file", action="append", default=None, metavar="PATHS", help="repo-relative paths the task may create (repeatable or comma-separated)")
+    p.add_argument("--resource", action="append", default=None, metavar="NAMES", help="named [limits.resources] the run queues for before its provider starts (repeatable or comma-separated)")
     p.add_argument("--require-path", dest="require_path", action="append", default=None, metavar="PATHS", help="extra existing paths (verify scripts, fixtures) that must exist at the base (repeatable or comma-separated)")
 
 
@@ -101,6 +102,15 @@ def _declared(cfg: Config, args, attr: str, flag: str) -> list[str]:
             except ValueError as exc: raise ValueError(f"{flag}: {exc}") from None
             if path not in out: out.append(path)
     return out
+
+
+def _resources(cfg: Config, args) -> list[str]:
+    """Sorted, de-duplicated `--resource` names; ValueError names one not in `[limits.resources]`."""
+    names = {t.strip() for value in getattr(args, "resource", None) or [] for t in value.split(",") if t.strip()}
+    if bad := sorted(n for n in names if n not in cfg.limits.resources):
+        declared = ", ".join(sorted(cfg.limits.resources)) or "none"
+        raise ValueError(f"--resource {bad[0]} is not declared in [limits.resources] (declared: {declared})")
+    return sorted(names)
 
 
 _nested = lambda a, b: a == b or a.startswith(b + "/") or b.startswith(a + "/")
@@ -196,6 +206,10 @@ def run(args) -> int:
     except ValueError as exc: return _fail(str(exc), 2)
     if role == "worker" and cfg.project.require_scope and not (files or new):
         return _fail("project.require_scope is set: pass at least one --files or --new-file path", 2)
+    try: resources = _resources(cfg, args)
+    except ValueError as exc: return _fail(str(exc), 2)
+    if (live := len(state.in_flight(repo))) >= cfg.limits.max_parallel:
+        return _fail(f"max_parallel reached: {live}/{cfg.limits.max_parallel} runs in flight; wait for one to finish or raise [limits] max_parallel", 3)
     base_ref = args.base if args.base is not None else (builder.branch if builder is not None else prior.branch if prior is not None else None)
     try: base_sha = worktree._resolve_base(repo, cfg, base_ref)
     except (RuntimeError, OSError) as exc: return _fail(str(exc).splitlines()[0] if str(exc) else exc.__class__.__name__, 2)
@@ -228,7 +242,7 @@ def run(args) -> int:
         prev_run=prior.run_id if prior is not None else None, prompt_sha=prompt_sha, role=role,
         reviews=builder.run_id if builder is not None else None,
         independent=(account != builder_account) if builder is not None else None,
-        lane=lane, reason=reason, host=socket.gethostname(), scope_files=files, new_files=new,
+        lane=lane, reason=reason, host=socket.gethostname(), scope_files=files, new_files=new, resources=resources,
     )
     save_run(repo, rec)
     try:
@@ -250,6 +264,8 @@ def run(args) -> int:
                "effort_source": "explicit" if args.effort is not None else "automatic",
                "task_class": rec.cls, "base": base_ref or cfg.trunk, "attempt": rec.attempt,
                "worktree_path": rec.worktree, "prompt_tokens_est": rec.prompt_tokens_est, "pid": rec.supervisor_pid, **role_fields(rec)}
+    if rec.resources:
+        payload["resources"] = rec.resources
     if route_reason:
         payload["route_reason"] = route_reason
     if notes_inherited:

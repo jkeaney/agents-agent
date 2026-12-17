@@ -29,6 +29,7 @@ DEFAULT_TOKEN_CEILINGS = {"small": 2_000_000, "medium": 5_000_000, "large": 10_0
 DEFAULT_MINUTE_CEILINGS = {"small": 10, "medium": 20, "large": 30, "light": 10, "standard": 20, "heavy": 30}
 PROFILE_KEY_AS = ("ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN")
 _PROFILE_NAME, _ENV_NAME, _PLACEHOLDER = re.compile(r"[a-z0-9][a-z0-9_-]*"), re.compile(r"[A-Za-z_][A-Za-z0-9_]*"), re.compile(r"\{(\w+)\}")
+RESOURCE_NAME = re.compile(r"[a-z0-9_-]{1,32}")
 
 
 class ConfigError(Exception):
@@ -72,6 +73,7 @@ class LimitsCfg:
     max_parallel: int = 3; quota_backoff_s: float = 600.0; lock_wait_s: float = DEFAULT_LOCK_WAIT_S
     token_ceilings: dict[str, int] = field(default_factory=lambda: dict(DEFAULT_TOKEN_CEILINGS))
     minute_ceilings: dict[str, int] = field(default_factory=lambda: dict(DEFAULT_MINUTE_CEILINGS))
+    resources: dict[str, int] = field(default_factory=dict)
 
 
 @dataclass(frozen=True)
@@ -138,7 +140,7 @@ def _table(data: dict, name: str) -> dict:
 _PROJECT_KEYS = {
     "accounts": ("enabled", "keep_env", "claude_agent"),
     "models": ("allow_metered", "enabled", "disabled", "default_class"),
-    "limits": ("max_parallel", "quota_backoff_s", "lock_wait_s",
+    "limits": ("max_parallel", "quota_backoff_s", "lock_wait_s", "resources",
                *(f"{unit}_{cls}" for unit in ("tokens", "minutes") for cls in DEFAULT_TOKEN_CEILINGS)),
     "project": ("trunk", "gate", "never_send", "never_send_mode", "gate_written", "worktree_setup", "require_scope"),
     "quota": ("windows", "limits", "reserve_for_orchestrator", "reserve_at"),
@@ -222,6 +224,14 @@ def _str_list(val, key: str) -> list[str]:
 def _pos_int(val, key: str) -> int:
     if isinstance(val, bool) or not isinstance(val, int) or val <= 0: raise ConfigError(f"{key} must be a positive integer, got {val!r}")
     return val
+
+
+def _resources(val) -> dict[str, int]:
+    """`[limits.resources]`: per-repository named concurrency caps, `name = <positive int>`."""
+    if not isinstance(val, dict): raise _ProjectSchemaError("[limits.resources] must be a table of name = positive integer")
+    for name in val:
+        if not RESOURCE_NAME.fullmatch(name): raise _ProjectSchemaError(f"limits.resources: invalid resource name {name!r} (use [a-z0-9_-]{{1,32}})")
+    return {name: _pos_int(cap, f"limits.resources.{name}") for name, cap in val.items()}
 
 
 def user_accounts_path() -> Path:
@@ -354,7 +364,8 @@ def load_config(repo: Path, *, allow_missing: bool = False) -> Config:
         if f"tokens_{cls}" in limits_tbl: t_ceilings[cls] = _pos_int(limits_tbl[f"tokens_{cls}"], f"limits.tokens_{cls}")
         if f"minutes_{cls}" in limits_tbl: m_ceilings[cls] = _pos_int(limits_tbl[f"minutes_{cls}"], f"limits.minutes_{cls}")
     limits = LimitsCfg(_pos_int(limits_tbl.get("max_parallel", 3), "limits.max_parallel"),
-                       float(backoff), _lock_wait_s(limits_tbl.get("lock_wait_s")), t_ceilings, m_ceilings)
+                       float(backoff), _lock_wait_s(limits_tbl.get("lock_wait_s")), t_ceilings, m_ceilings,
+                       _resources(limits_tbl.get("resources", {})))
     if (never_send_mode := proj_tbl.get("never_send_mode", "sparse")) not in ("sparse", "wall"):
         raise _ProjectSchemaError('project.never_send_mode must be "sparse" or "wall"')
     if not isinstance(require_scope := proj_tbl.get("require_scope", False), bool): raise ConfigError("project.require_scope must be a boolean")

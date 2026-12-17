@@ -17,7 +17,7 @@ from .quota import QuotaBook, append_own, parse_reset, window_from_text
 from .scoring.tokens import UNMEASURED, ceiling_tokens, normalise_usage, qwen_log_requests, qwen_log_stream_usage
 from .scoring.usage import overlap_count, window_share, window_snapshot
 from .selection.catalogue import load_catalogue
-from .state import (HEARTBEAT_FIELDS, LIVENESS_STATES, SUPERVISOR_FIELDS, RunRecord, append_log,
+from .state import (HEARTBEAT_FIELDS, LIVENESS_STATES, SUPERVISOR_FIELDS, ResourceSlots, RunRecord, append_log,
                     env_float as _env_float, is_foreign, list_runs,
                     load_run, patch_run, pid_alive,
                     pid_fingerprint, run_event, runs_dir as _runs_dir, save_run_preserving_outcome,
@@ -40,6 +40,9 @@ PLUGIN_ROOT = Path(__file__).resolve().parent.parent
 _CHILDREN: dict[int, subprocess.Popen] = {}
 _TERM_SIGNALS = (signal.SIGTERM, signal.SIGINT)
 SYSTEM_CLOCK = SimpleNamespace(now=time.time, sleep=time.sleep)
+# The placeholder group a queued run parks in `rec.pgid`: no provider, no CPU, and the
+# target `aa record --stop` kills to cancel the run before its provider ever starts.
+QUEUE_SENTINEL = (sys.executable, "-I", "-S", "-c", "import time\nwhile True: time.sleep(3600)")
 
 
 def spawn(repo, rec: RunRecord) -> None:
@@ -64,6 +67,15 @@ def _reap(pid: int | None) -> None:
 def _kill_group(proc: subprocess.Popen | None, pgid: int | None) -> None:
     procs.kill_group(pgid, proc)
     if proc is not None: proc.wait()
+
+
+def _launch_fingerprint(proc: subprocess.Popen, argv) -> dict | None:
+    """The new group leader's fingerprint, retried briefly while `ps` cannot see it yet."""
+    fp = group_fingerprint(proc.pid, argv)
+    for _ in range(19):
+        if fp is not None or proc.poll() is not None: break
+        time.sleep(0.05); fp = group_fingerprint(proc.pid, argv)
+    return fp
 
 
 def _group_has_members(pgid: int | None) -> bool:
@@ -488,6 +500,7 @@ class _Run:
         self.repo, self.run_id, self.clock = repo, run_id, clock
         self.proc: subprocess.Popen | None = None; self.reader: threading.Thread | None = None
         self.result_seen, self.wake = threading.Event(), threading.Event()
+        self.sentinel: subprocess.Popen | None = None; self.slots: ResourceSlots | None = None
 
     def _handshake(self) -> RunRecord:
         me, end = os.getpid(), time.time() + _env_float("AP_HANDSHAKE_S", HANDSHAKE_S)
@@ -512,7 +525,45 @@ class _Run:
         if self.reader is not None: self.reader.join(5)
         if self.proc and self.proc.stdout and (self.reader is None or not self.reader.is_alive()): self.proc.stdout.close()
 
+    def _stop_sentinel(self) -> bool:
+        """Kill the queue placeholder; True if something else (`aa record --stop`) killed it first.
+        A placeholder already reaped is never signalled, so a reused pid is never hit."""
+        sentinel, self.sentinel = self.sentinel, None
+        if sentinel is None: return False
+        if sentinel.poll() is not None: return True
+        _kill_group(sentinel, sentinel.pid); return False
+
+    def _release(self) -> None:
+        if self.slots is not None: self.slots.release()
+
+    def _queue(self, rec: RunRecord, cfg, poll: float) -> float | None:
+        """Wait in `queued` until one slot of every `rec.resources` is leased; no provider runs.
+        Returns the seconds waited, or None once the run was cancelled and settled."""
+        repo, queued_at = self.repo, self.clock.now()
+        if missing := [n for n in rec.resources if n not in cfg.limits.resources]:
+            rec.notes = [*(rec.notes or []), f"resource_undeclared: {', '.join(missing)} no longer in [limits.resources]; cap 1 used"]
+        self.slots = ResourceSlots(repo, {n: cfg.limits.resources.get(n, 1) for n in rec.resources}, rec.resources, holder=rec.run_id)
+        self.sentinel = sentinel = subprocess.Popen(QUEUE_SENTINEL, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                                                    stderr=subprocess.DEVNULL, start_new_session=True)
+        rec.pid, rec.pgid, rec.state = sentinel.pid, sentinel.pid, "queued"
+        rec.pgid_fingerprint = _launch_fingerprint(sentinel, QUEUE_SENTINEL)
+        save_run_preserving_outcome(repo, rec)
+        while not self.slots.try_acquire() and sentinel.poll() is None:
+            self.clock.sleep(poll)
+        waited = max(0.0, self.clock.now() - queued_at)
+        if sentinel.poll() is None: return waited
+        self._release(); self.sentinel = None
+        rec.pid = rec.pgid = rec.pgid_fingerprint = None
+        rec.state, rec.outcome, rec.stop_reason, rec.ended = "exited", "cancelled", "cancelled_queued", self.clock.now()
+        rec.notes = [*(rec.notes or []), f"cancelled while queued for {', '.join(rec.resources)} after {waited:.0f}s; no provider started"]
+        self._snapshot_and_report(rec, cfg)
+        _settle(repo, rec, "end", ended=rec.ended, stop_reason=rec.stop_reason, queue_wait_s=round(waited, 3))
+        return None
+
     def run(self) -> None:
+        self._run(); self._release()
+
+    def _run(self) -> None:
         repo, rec = self.repo, self._handshake()
         grace, poll, cfg = _env_float("AP_RESULT_GRACE_S", RESULT_GRACE_S), _env_float("AP_POLL_S", POLL_S), load_config(repo, allow_missing=True)
         spec, brief_path = spec_for(rec.executor, cfg), Path(rec.brief_path)
@@ -528,6 +579,13 @@ class _Run:
             rec.state, rec.outcome, rec.ended = "exited", "auth", self.clock.now()
             _settle(repo, rec, "end", ended=rec.ended, missing_env=spec.profile.key_env); return
         if rec.executor == "claude" or spec.profile: env.pop("CLAUDE_CODE_EFFORT_LEVEL", None)
+        queue_wait = None
+        if rec.resources:
+            if (queue_wait := self._queue(rec, cfg, poll)) is None: return
+            # Queue time is not worker time: the wall-clock budget restarts at the slot grant.
+            budget = rec.deadline - rec.started if rec.deadline > 0 and rec.started > 0 else CLASS_DEADLINES.get(rec.cls, max(CLASS_DEADLINES.values()))
+            rec.started = self.clock.now(); rec.deadline = rec.started + budget
+            patch_run(repo, rec, ("started", "deadline"))
         deadline = rec.deadline if rec.deadline > 0 else self.clock.now() + CLASS_DEADLINES.get(rec.cls, max(CLASS_DEADLINES.values()))
         stderr_path = _runs_dir(repo) / f"{rec.run_id}.stderr"
         rec.windows_start = self._snapshot(rec, spec, cfg, now=self.clock.now())
@@ -552,20 +610,19 @@ class _Run:
                                                 start_new_session=True, text=True, encoding="utf-8", errors="replace")
         spawned_at = self.clock.now()
         rec.pid, rec.pgid, rec.state = proc.pid, proc.pid, "running"
-        rec.pgid_fingerprint = group_fingerprint(proc.pid, argv)
-        for _ in range(19):
-            if rec.pgid_fingerprint is not None or proc.poll() is not None: break
-            time.sleep(0.05); rec.pgid_fingerprint = group_fingerprint(proc.pid, argv)
+        rec.pgid_fingerprint = _launch_fingerprint(proc, argv)
         save_run_preserving_outcome(repo, rec)
+        cancelled = self._stop_sentinel()  # the provider's group is the stop target now
         append_log(repo, run_event(rec, "start", exit_code=rec.exit_code, session_id=rec.session_id,
-                                   usage=rec.usage, env_removed=env_removed, prompt_sha=rec.prompt_sha))
+                                   usage=rec.usage, env_removed=env_removed, prompt_sha=rec.prompt_sha,
+                                   **({"queue_wait_s": round(queue_wait, 3)} if queue_wait is not None else {})))
         signals = profile_signals(spec.profile) if spec.profile else None
         self.lines = _LineBuffer(rec.executor, signals=signals)
         self.reader = threading.Thread(target=self._reader, daemon=True); self.reader.start()
-        result_at, stop, warned_ceiling = None, None, False
+        result_at, stop, warned_ceiling = None, "cancelled" if cancelled else None, False
         runaway_at, silence = spawned_at + no_signal_s, None
         heartbeat_s, last_hb = _env_float("AP_HEARTBEAT_S", HEARTBEAT_S), spawned_at
-        while proc.poll() is None:
+        while stop is None and proc.poll() is None:
             now = self.clock.now()
             if (abort := self.lines.abort_reason) is not None: stop = abort; break
             if result_at is None and self.result_seen.is_set(): result_at = now
@@ -642,7 +699,7 @@ class _Run:
         if rec.usage_norm is not None: rec.usage_norm.update(ceiling=ceiling, ceiling_source=source)
         if (status := getattr(self, "_status", None)) is not None: status(now, total)
         rec.outcome = "error" if sig.kind == "busy" else sig.kind
-        if sig.kind not in ("quota", "auth") and stop in ("timeout", "runaway", "ceiling_exceeded"): rec.outcome = stop
+        if sig.kind not in ("quota", "auth") and stop in ("timeout", "runaway", "ceiling_exceeded", "cancelled"): rec.outcome = stop
         elif live_child and sig.kind == "ok" and parsed.work_in_flight is not False:
             rec.outcome = "incomplete"; rec.notes = [*(rec.notes or []), "incomplete: live child at exit"]
         book.record_run(spec.account, requests=requests, now=now, ok=rec.outcome == "ok"); rec.state = "exited"
@@ -666,7 +723,9 @@ class _Run:
         exc = sys.exc_info()[1]
         cause = "ap" if isinstance(exc, Exception) else "environment"
         interrupted = isinstance(exc, SystemExit) and exc.code in tuple(128 + s for s in _TERM_SIGNALS)
+        with suppress(Exception): self._stop_sentinel()
         if self.proc is not None: _kill_group(self.proc, self.proc.pid)
+        self._release()  # only once nothing of this run is left running in the slot
         self._close_stdout()
         with suppress(Exception):
             rec = load_run(self.repo, self.run_id)

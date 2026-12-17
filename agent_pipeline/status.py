@@ -65,7 +65,7 @@ def _quota_section(repo: Path, cfg: Config, now: float) -> dict:
 
 def _run_row(r, now: float) -> dict:
     return {"id": r.item_id, "run_id": r.run_id, "executor": r.executor, "model": r.model, "cls": r.cls,
-            "state": r.state, "outcome": r.outcome, "worktree": r.worktree,
+            "state": r.state, "outcome": r.outcome, "worktree": r.worktree, "resources": list(r.resources or ()),
             "age_s": round(now - r.started, 1) if r.started else None,
             "last_event_s": round(now - r.last_event_ts, 1) if r.last_event_ts else None,
             "events_seen": r.events_seen, "tool_calls": r.tool_calls,
@@ -118,11 +118,16 @@ def roles_section(cfg: Config, catalogue=None, down: set[str] | frozenset = froz
 
 def status(repo, cfg: Config, now: float | None = None, driver: bool = False) -> dict:
     repo, now = Path(repo), float(time.time() if now is None else now)
-    rows = [_run_row(r, now) for r in in_flight(repo)]
+    live = in_flight(repo)
+    rows = [_run_row(r, now) for r in live]
     pending = [_run_row(r, now) for r in pending_record(repo)]
     foreign = [{"run_id": r.run_id, "item_id": r.item_id, "host": r.host, "age_s": round(now - r.started, 1) if r.started else None}
                for r in foreign_live(repo)]
+    # A run holds its resource slots from grant to exit, i.e. while it is `running`.
+    occupancy = {name: {"used": sum(r.state == "running" and name in (r.resources or ()) for r in live), "limit": cap}
+                 for name, cap in sorted(cfg.limits.resources.items())}
     out = {"in_flight": rows, "pending_record": pending, "wip": len(rows), "wip_cap": cfg.limits.max_parallel,
+           "queued": sum(r.state == "queued" for r in live), "resources": occupancy,
            "foreign": foreign, "orphans": supervisor.find_orphans(repo, now), "quota": _quota_section(repo, cfg, now),
            "roles": roles_section(cfg)}
     if driver: out["driver"] = _driver_section(repo, cfg, now)
@@ -160,11 +165,13 @@ def format_compact(st: dict) -> str:
     q_parts = [f"{a}:{q['status']}({_account_headroom_label(q)})" for a, q in sorted(st["quota"].items())]
     pending_str = f" pending_record={len(st['pending_record'])}" if st.get("pending_record") else ""
     foreign_str = f" foreign={len(st['foreign'])}" if st.get("foreign") else ""
+    queued_str = f" queued={st['queued']}" if st.get("queued") else ""
+    res_str = (" resources=[" + ", ".join(f"{n}:{o['used']}/{o['limit']}" for n, o in st["resources"].items()) + "]") if st.get("resources") else ""
     runs_str = " runs=[" + ", ".join(_fmt_run(r) for r in st["in_flight"]) + "]" if st["in_flight"] else ""
     r = st.get("roles")
     roles_str = "" if r is None else (f" roles=[orchestrator:{r['orchestrator'] or 'none'} workers:{len(r['workers'])} reviewers:{len(r['reviewers'])}]"
                                       + (f" review-gap:{','.join(r['review_gaps'])}" if r["review_gaps"] else ""))
-    return f"in_flight={st['wip']}/{st['wip_cap']}{pending_str}{foreign_str} orphans={len(st['orphans'])} quota=[{', '.join(q_parts)}]{roles_str}{runs_str}"
+    return f"in_flight={st['wip']}/{st['wip_cap']}{queued_str}{pending_str}{foreign_str}{res_str} orphans={len(st['orphans'])} quota=[{', '.join(q_parts)}]{roles_str}{runs_str}"
 
 
 def format_quota(st: dict, now: float | None = None) -> str:

@@ -1,7 +1,7 @@
 """In-flight run state and append-only event log under the git common directory."""
 from __future__ import annotations
 
-import ctypes, dataclasses, json, os, socket, struct, subprocess, sys, tempfile, time, uuid
+import ctypes, dataclasses, fcntl, json, os, socket, struct, subprocess, sys, tempfile, time, uuid
 from contextlib import contextmanager, suppress
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
@@ -10,7 +10,7 @@ from pathlib import Path
 from .config import load_lock_wait_s
 
 TERMINAL_STATES = ("landed", "rework", "abandoned", "failed")
-LIVENESS_STATES = ("starting", "running")
+LIVENESS_STATES = ("starting", "queued", "running")
 LOCK_GRACE_SECONDS, LOCK_WAIT_S, LOCK_POLL_S = 5.0, 2 * 5400.0, 1.0
 FOREIGN_LOCK_STALE_S = 300.0
 _COMMON_DIRS: dict[str, Path] = {}
@@ -291,6 +291,47 @@ class RunRecord:
     lane: str | None = None; reason: str | None = None
     host: str | None = None
     scope_files: list[str] = field(default_factory=list); new_files: list[str] = field(default_factory=list)
+    resources: list[str] = field(default_factory=list)
+
+
+class ResourceSlots:
+    """Slot leases for `[limits.resources]`: an exclusive `flock` on one of
+    `<state_dir>/resources/<name>.slot.<k>.lock` (`0 <= k < cap`) per named resource.
+
+    `try_acquire` never waits: it walks the names in sorted order and either takes one slot
+    of every resource or releases what it took, so no lease ever holds one resource while
+    waiting for another and two crossed multi-resource runs cannot deadlock. The kernel drops
+    a lease when its holder dies, even by SIGKILL, and the descriptors are not inherited by
+    child processes (PEP 446), so a dead supervisor can never leave a slot taken."""
+
+    def __init__(self, repo: Path, caps: dict[str, int], names, holder: str = ""):
+        self.dir, self.caps, self.holder = state_dir(Path(repo)) / "resources", dict(caps), holder
+        self.names, self.held, self._fds = sorted(set(names)), {}, []
+
+    def _take(self, name: str) -> int | None:
+        for k in range(max(1, int(self.caps.get(name, 1)))):
+            fd = os.open(self.dir / f"{name}.slot.{k}.lock", os.O_RDWR | os.O_CREAT, 0o644)
+            try: fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError: os.close(fd); continue
+            except BaseException: os.close(fd); raise
+            with suppress(OSError): os.ftruncate(fd, 0); os.write(fd, f"{os.getpid()}\n{self.holder}\n".encode())
+            self._fds.append(fd); return k
+        return None
+
+    def try_acquire(self) -> bool:
+        if self.held: return True
+        self.dir.mkdir(parents=True, exist_ok=True)
+        try:
+            for name in self.names:
+                if (k := self._take(name)) is None: self.release(); return False
+                self.held[name] = k
+        except BaseException: self.release(); raise
+        return True
+
+    def release(self) -> None:
+        while self._fds:
+            with suppress(OSError): os.close(self._fds.pop())
+        self.held = {}
 
 
 def role_fields(rec: RunRecord) -> dict:
@@ -453,6 +494,7 @@ def run_event(rec: RunRecord, event: str, **extra) -> dict:
         **({"prompt_tokens_est": rec.prompt_tokens_est} if rec.prompt_tokens_est else {}),
         **({"prev_run": rec.prev_run} if rec.prev_run else {}),
         **({"lane": rec.lane} if rec.lane else {}), **({"reason": rec.reason} if rec.reason else {}),
+        **({"resources": list(rec.resources)} if rec.resources else {}),
         "role": rec.role or "worker", **role_fields(rec), **extra,
     }
 
