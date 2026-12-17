@@ -2,7 +2,7 @@
 id: AP-1020
 title: "Add named resource concurrency limits, max_parallel enforcement, and supervisor slot queueing"
 name: "Queue runs by named resource limits"
-status: blocked
+status: ready
 class: heavy
 depends: [AP-1019]
 files: [agent_pipeline/config.py, agent_pipeline/state.py, agent_pipeline/supervisor.py, agent_pipeline/commands/build.py, agent_pipeline/status.py, tests/test_resource_slots.py]

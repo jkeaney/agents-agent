@@ -2,7 +2,7 @@
 id: AP-1019
 title: "Preflight target, new, and required paths at base ref and refuse overlapping in-flight files on aa run"
 name: "Check task paths before worker spawn"
-status: ready
+status: done
 class: standard
 depends: []
 files: [agent_pipeline/commands/build.py, agent_pipeline/worktree.py, agent_pipeline/state.py, agent_pipeline/config.py, tests/test_preflight_scope.py]
