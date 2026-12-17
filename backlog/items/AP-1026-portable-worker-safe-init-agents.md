@@ -2,7 +2,7 @@
 id: AP-1026
 title: "Make aa init --agents portable without absolute paths and prevent workers from running orchestrate"
 name: "Write portable worker-safe instructions"
-status: ready
+status: done
 class: light
 depends: []
 files: [agent_pipeline/init.py, tests/test_install_entry.py, tests/test_init_force.py]

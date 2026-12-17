@@ -121,8 +121,13 @@ def write_agents(repo: Path) -> tuple[str, str]:
     try:
         exists = path.exists()
         old = path.read_bytes() if exists else b""
-        block = (AGENTS_BEGIN + b"\nFollow the agent-pipeline orchestrate loop: "
-                 + str(ORCHESTRATE_SKILL.resolve()).encode("utf-8") + b"\n" + AGENTS_END)
+        newline = b"\r\n" if b"\r\n" in old else b"\n"
+        block = newline.join([
+            AGENTS_BEGIN,
+            b"When AP_RUN_ID is set, this process is an isolated `aa` worker in a task worktree. Execute only your assigned prompt within declared files, run the requested verification command, and report STATUS:. You must never invoke `aa`, run the `orchestrate` loop, edit the backlog, or commit, merge, or push to trunk.",
+            b"When AP_RUN_ID is unset and asked to drive backlog delivery, use the installed agents-agent `orchestrate` skill (agents-agent:orchestrate). Read the project's Delivery Profile: [project] profile, docs/aa-profile.md, docs/ap-profile.md, or CLAUDE.md.",
+            AGENTS_END,
+        ])
         if old.count(AGENTS_BEGIN) != old.count(AGENTS_END) or old.count(AGENTS_BEGIN) > 1:
             raise InitRefused("AGENTS.md has invalid agent-pipeline markers; refusing to modify it")
         if AGENTS_BEGIN in old:

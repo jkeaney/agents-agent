@@ -52,7 +52,19 @@ class InstallEntryTests(HermeticTestCase):
         original = path.read_bytes()
         self.assertIn(BEGIN.encode(), original)
         self.assertIn(END.encode(), original)
-        self.assertIn(str(ROOT / 'skills/orchestrate/SKILL.md').encode(), original)
+        text = original.decode()
+        self.assertNotIn(str(ROOT), text)
+        self.assertNotIn(str(self.repo), text)
+        self.assertNotIn(str(Path.home()), text)
+        # Any absolute POSIX path (a slash after start/whitespace/quote/backtick/paren, then a name and another segment).
+        self.assertIsNone(re.search(r'(?:^|[\s`"\'(])/[\w.-]+/[\w.-]', text), text)
+        self.assertIsNone(re.search(r'\b[A-Za-z]:\\', text), text)
+        for phrase in ('AP_RUN_ID', 'isolated `aa` worker', 'assigned prompt', 'declared files',
+                       'verification command', 'STATUS:', 'never invoke `aa`', 'run the `orchestrate` loop',
+                       'edit the backlog', 'commit, merge, or push to trunk', 'unset',
+                       'agents-agent:orchestrate', 'Delivery Profile', '[project] profile',
+                       'docs/aa-profile.md', 'docs/ap-profile.md', 'CLAUDE.md'):
+            self.assertIn(phrase, text)
         code, out, err = self.run_init('--agents', '--json')
         self.assertEqual(code, 0, err)
         self.assertEqual(json.loads(out)['agents_action'], 'unchanged')

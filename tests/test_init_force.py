@@ -2,7 +2,7 @@ import tempfile
 from pathlib import Path
 
 from agent_pipeline.config import CONFIG_NAME, load_config
-from agent_pipeline.init import run
+from agent_pipeline.init import run, write_agents, AGENTS_BEGIN, AGENTS_END
 from tests.helpers import HermeticTestCase
 
 
@@ -38,6 +38,19 @@ class InitForceTests(HermeticTestCase):
         self.repo = Path(tmp.name)
         (self.repo / '.git').mkdir()
         self.path = self.repo / CONFIG_NAME
+
+    def test_legacy_agents_block_upgrades_and_preserves_crlf_surroundings(self):
+        path = self.repo / 'AGENTS.md'
+        prefix, suffix = b'prefix\r\n', b'\r\nsuffix\r\n'
+        path.write_bytes(prefix + AGENTS_BEGIN + b'\r\n/old/machine/SKILL.md\r\n' + AGENTS_END + suffix)
+        self.assertEqual(write_agents(self.repo)[1], 'updated')
+        updated = path.read_bytes()
+        self.assertTrue(updated.startswith(prefix + AGENTS_BEGIN))
+        self.assertTrue(updated.endswith(AGENTS_END + suffix))
+        self.assertNotIn(b'/old/machine/SKILL.md', updated)
+        self.assertNotIn(b'\n', updated.replace(b'\r\n', b''))
+        self.assertEqual(write_agents(self.repo)[1], 'unchanged')
+        self.assertEqual(path.read_bytes(), updated)
 
     def test_force_preserves_loaded_config_and_bytes(self):
         self.path.write_text(CONFIG)
