@@ -217,11 +217,12 @@ class Ap18UpgradeTests(HermeticTestCase):
         reg = self._plugin_registry("1.0.0")
         reg_bytes = reg.read_bytes()
         payload, texts = self._quick_doctor()
-        self.assertEqual(payload["providers"], [])
-        self.assertTrue(any("differ from ap CLI" in t and "1.0.0" in t for t in texts), texts)
+        self.assertTrue(all(p["ok"] for p in payload["providers"]), payload["providers"])  # unconfigured: no CLI-missing failures
+        self.assertTrue({"claude", "codex", "agy", "qwen"} <= {p["executor"] for p in payload["providers"]})
+        self.assertTrue(any("differ from aa CLI" in t and "1.0.0" in t for t in texts), texts)
         (self.tmp / "plugin-cache" / ".claude-plugin" / "plugin.json").write_text(json.dumps({"version": __version__}))
         payload, texts = self._quick_doctor()
-        self.assertFalse(any("differ from ap CLI" in t for t in texts), texts)
+        self.assertFalse(any("differ from aa CLI" in t for t in texts), texts)
         self.assertEqual(reg.read_bytes(), reg_bytes)  # the cache registry is only read
 
     def test_quick_doctor_on_clean_non_python_project(self):
