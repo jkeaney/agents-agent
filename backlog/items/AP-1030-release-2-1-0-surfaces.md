@@ -2,7 +2,7 @@
 id: AP-1030
 title: "Bump version surfaces to 2.1.0, write CHANGELOG entry, and pass double gate and release_check"
 name: "Prepare next minor release surfaces"
-status: ready
+status: done
 class: light
 depends: [AP-1029]
 files: [agent_pipeline/__init__.py, .claude-plugin/plugin.json, CHANGELOG.md, README.md]

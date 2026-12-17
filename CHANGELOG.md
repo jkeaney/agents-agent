@@ -1,5 +1,20 @@
 # Changelog
 
+## [2.1.0]
+
+Feature release: safer dispatch, resource-aware queueing, structured worker reports, and empirical model routing. This is a local candidate; it has not been tagged, pushed or published.
+
+- **`aa run` path preflight and overlap guard:** `--files`, `--new-file`, `--require-path` and optional `[project] require_scope` verify base-ref paths, `never_send` rules and active in-flight file overlap before a worktree is created or any tokens are spent.
+- **Resource classes and slot queueing:** `[limits.resources]` sets named concurrency caps, used with `aa run --resource`. `[limits] max_parallel` is enforced, and the supervisor reports `"queued"` while it waits for a slot before spawning the provider. Queued runs spend no tokens, and timers start at launch.
+- **`aa wait` status, reports and evidence:** `worker_status` (`done`, `blocked`, `stale_premise`, `partial`, `needs_source`), untruncated `report_path` and `--full-report`, `out_of_scope_paths`, an `"evidence"` category for `$AP_RUN_EVENTS` (`command` plus `summary`), `ceiling_used` / `ceiling_basis`, `window_share` and `cost_source`.
+- **`aa record` holds, causes and gate provenance:** `--hold <reason>` (shown in a separate `held` view in `aa status`), finer `PACKAGE_CAUSES` (`stale_premise`, `package_verify`, `package_scope`) with `--subtag`, and `--gate-status` / `--gate-note`.
+- **Empirical per-class model routing:** package and environment reworks no longer demote or auto-exclude a model. Unpriced models get purpose-tier reference rates ($20, $8 and $1 per 1M) and carry `unpriced` / `unmeasured` flags in `aa models list`. Provider balance (`busy_executors`) is a tie-break below `max_concurrent`, not an override of cost and reliability. `--role reviewer --of <run>` inherits the builder's task class.
+- **`aa stats` activity and quota draw:** orchestrator turn tokens are split into disjoint categories (`shaping_repair`, `dispatch`, `wait_poll`, `gate_verify`, `other`), with per-run flat-plan `window_share`.
+- **`aa doctor` and portable `aa init --agents`:** `--quick` does fast missing-binary checks; the full run shows an enabled/disabled provider table and warns about dual `agents-agent` + `agent-pipeline` plugins and session reload. `[project] profile` discovery covers `docs/aa-profile.md`, `docs/delivery-profile.md` and `docs/ap-profile.md`. `AGENTS.md` gets path-free, `AP_RUN_ID`-guarded worker-safe instructions.
+- **Skills, references and Delivery Profile template:** critical-path and transitive-unblock wave triage, `shaped` kept separate from graph-ready, verifiable count checks in reviews, and empirical cost-of-wrong-answer model-selection guidance.
+- **Checked:** the local unittest gate, the isolated wheel/install test, and the version and surface checks pass on the local candidate.
+- **Not yet exercised (pending owner approval):** git tag `v2.1.0`, push to `origin`, a GitHub release or Actions run on `2.1.0`, a fresh remote `@v2.1.0` tag install, a live `qwen` run, a funded `claude-kimi` meter, and PyPI upload. PyPI is not published.
+
 ## [2.0.1]
 
 Documentation patch after the first public release. No change to runs, routing, records, configuration or the command surface.

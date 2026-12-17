@@ -41,7 +41,7 @@ claude plugin install agents-agent@agents-agent
 
 Then run `aa init` and `aa doctor` in your project, and `aa init --agents` to add the driver entry to `AGENTS.md`. Updating, rolling back, dev containers and migrating from `ap` are in [docs/install-and-update.md](docs/install-and-update.md).
 
-## Version 2.0.1
+## Version 2.1.0
 
 See [CHANGELOG.md](CHANGELOG.md) for what changed and what was and was not measured. The release runbook is [docs/release-process.md](docs/release-process.md).
 
