@@ -59,6 +59,8 @@ def _recommend(args) -> int:
             if not args.of: return _fail("--role reviewer needs --of RUN", 2)
             run, err = _resolve_run(repo, args.of)
             if err is not None: return 2
+            if not args.task_class:
+                task_class = normalize_task_class(run.cls or cfg.models.default_class or "medium")
             builder = run.account or (cat[run.model].account if run.model in cat else "")
             skip = roles.reviewer_exclusions(cfg, cat, builder)
         else:
@@ -132,7 +134,7 @@ def _models_list(args) -> int:
             "key": key, "provider": market["provider"], "model_id": market["model_id"],
             "enabled": is_enabled, "offered": market["offered"], "plan": plan,
             "price": price, "context": market["context"], "efforts": market["efforts"],
-            "runs": len(hist), "landed": landed,
+            "runs": len(hist), "landed": landed, "unpriced": not bool(price), "unmeasured": len(hist) == 0,
         })
     rows_out.sort(key=lambda r: (r["provider"], r["key"]))
 
@@ -147,10 +149,10 @@ def _models_list(args) -> int:
         plan_s = "metered" if p["kind"] == "metered" else (
             "flat" if p.get("fee_usd_month") is None else f"flat ${p['fee_usd_month']:g}/mo")
         pr = r["price"]
-        pr_s = f"{pr.get('input', '-')}/{pr.get('output', '-')}"
+        pr_s = "unpriced" if r["unpriced"] else f"{pr.get('input', '-')}/{pr.get('output', '-')}"
         body.append([
             r["key"], r["provider"], plan_s, pr_s, f"{r['context']:,}",
-            ",".join(r["efforts"]) or "-", str(r["runs"]), str(r["landed"]),
+            ",".join(r["efforts"]) or "-", "0*" if r["unmeasured"] else str(r["runs"]), str(r["landed"]),
         ])
     widths = [max(len(line[c]) for line in [header, *body]) for c in range(len(header))]
     for line in [header, *body]:

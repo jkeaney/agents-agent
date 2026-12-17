@@ -3,21 +3,24 @@ from __future__ import annotations
 
 import fcntl
 import time
-from collections import defaultdict
+from collections import Counter, defaultdict
 from contextlib import suppress
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from statistics import median
 
 from .. import executors, state
+from ..commands.record import PACKAGE_CAUSES
 from ..config import DEFAULT_EXECUTORS, EXECUTOR_NAMES, PROFILE_PREFIX, ConfigError, normalize_task_class
 from ..executors import profile_key_missing
 from ..quota import MEASURED_FULL, QuotaBook, window_matches
 from ..scoring.log import ledger_runs, read_log, read_runs, wall_seconds
 from ..status import until
 from ..telemetry import is_review_item
+from ..usage import is_finite_number
 from .catalogue import Model, canonical_runs, catalogue_row, load_catalogue
 
+NON_MODEL_CAUSES = (*PACKAGE_CAUSES, "environment")
 MIN_TRIALS, EXPLORE_EVERY = 3, 4
 DEMOTION_THRESHOLD = 0.5
 DEMOTION_COOLDOWN_RUNS = 20
@@ -67,38 +70,51 @@ def _has_purpose(m: Model, tag: str) -> bool:
 def _ref_price(m: Model) -> float:
     p = m.price or {}
     inp, outp = float(p.get("input") or 0.0), float(p.get("output") or 0.0)
-    return (inp + 3.0 * outp) / 4.0 if (inp > 0 or outp > 0) else (10.0 if m.cost == "api" else 2.0)
+    if p:
+        return (inp + 3.0 * outp) / 4.0
+    tags = {tag for group in (m.tags or {}).values() for tag in group}
+    if m.cost == "api" or tags & {"frontier", "cost-high"}: return 20.0
+    if tags & {"coding", "cost-mid"}: return 8.0
+    if tags & {"fast", "cheap", "cost-low"}: return 1.0
+    return 8.0
 
 
 def _tier_rank(m: Model) -> tuple[int, float]:
     return (0 if m.cost in ("flat", "included") else 1 if m.cost in ("plan", "subscription") else 2), _ref_price(m)
 
 
+def token_rates(price: dict | None) -> dict[str, float]:
+    """Known USD/1M rates per token category; absent cache rates derive from the input rate."""
+    p = price or {}
+    rates = {k: float(p[k]) for k in ("input", "output", "cache_read", "cache_write") if p.get(k) is not None}
+    if "input" in rates:
+        ratio = p.get("cache_write_ratio")
+        rates.setdefault("cache_read", rates["input"] * CACHE_READ_PRICE_FRACTION)
+        rates.setdefault("cache_write", rates["input"] * float(1.25 if ratio is None else ratio))
+    return rates
+
+
 def _tokens_usd(tok: dict | None, m: Model | None) -> float | None:
-    if not isinstance(tok, dict) or m is None: return None
+    if not isinstance(tok, dict) or m is None or not m.price: return None
     if all(tok.get(k) is None for k in ("input", "output", "cache_read", "cache_write")):
         count = tok.get("total")
         if isinstance(count, (int, float)) and not isinstance(count, bool):
             return count * _ref_price(m) / 1_000_000.0
         return None
-    price = m.price or {}
-    ref = _ref_price(m) if not price else 0.0
-    ip, op = float(price.get("input", ref)), float(price.get("output", ref))
-    crp = float(price.get("cache_read", ip * CACHE_READ_PRICE_FRACTION))
-    cwp = float(price.get("cache_write") or ip * float(price.get("cache_write_ratio") or 1.25))
-    return ((tok.get("input") or 0) * ip + (tok.get("output") or 0) * op
-            + (tok.get("cache_read") or 0) * crp + (tok.get("cache_write") or 0) * cwp) / 1_000_000.0
+    rates = token_rates(m.price)
+    return sum((tok.get(k) or 0) * rates.get(k, 0.0) for k in ("input", "output", "cache_read", "cache_write")) / 1_000_000.0
 
 
 def _run_cost_usd(run: dict, m: Model | None, cat: dict[str, Model]) -> float | None:
     total = _tokens_usd(run.get("tokens") or run.get("usage_norm"), m)
     raw_cost = run.get("cost_usd")
-    recorded = max(0.0, float(raw_cost)) if isinstance(raw_cost, (int, float)) and not isinstance(raw_cost, bool) else None
+    recorded = float(raw_cost) if is_finite_number(raw_cost) and raw_cost >= 0 else None
     if total is None: return recorded
     for rev in run.get("reviewer_costs") or ():
         if not isinstance(rev, dict): continue
-        rm = catalogue_row(cat, str(rev.get("model") or "")) or m
+        rm = catalogue_row(cat, str(rev["model"])) if rev.get("model") else m
         rtok = rev.get("tokens")
+        if rtok and (not rm or not rm.price): return recorded
         if isinstance(rtok, dict): total += _tokens_usd(rtok, rm) or 0.0
         elif isinstance(rtok, (int, float)) and not isinstance(rtok, bool) and rm:
             total += (float(rtok) * _ref_price(rm)) / 1_000_000.0
@@ -163,7 +179,7 @@ def _demotion_status(
     floor: int = MIN_TRIALS,
 ) -> tuple[dict | None, bool]:
     """Return demotion evidence, if demoted, and whether a retest is due."""
-    recent = [r for r in items if _run_ts(r) >= cutoff_ts]
+    recent = [r for r in items if _run_ts(r) >= cutoff_ts and r.get("cause") not in NON_MODEL_CAUSES]
     r_trials = len(recent)
     if r_trials < floor:
         return None, False
@@ -177,7 +193,7 @@ def _demotion_status(
     last_pos = positions[-1]
     if len(tc_seq) - 1 - last_pos >= DEMOTION_COOLDOWN_RUNS:
         return None, True
-    if len(positions) >= 2 and (last_pos - positions[-2] - 1) >= DEMOTION_COOLDOWN_RUNS and items[-1].get("landed"):
+    if len(positions) >= 2 and (last_pos - positions[-2] - 1) >= DEMOTION_COOLDOWN_RUNS and recent[-1].get("landed"):
         return None, False
     return {"trials": r_trials, "first_pass": r_first_pass, "no_diff": r_no_diff,
             "first_pass_rate": r_fpr, "no_diff_rate": r_ndr, "threshold": DEMOTION_THRESHOLD,
@@ -204,7 +220,8 @@ def _fold_stats(
         bucket_key = (tc, mkey, eff)
         order_key = (_run_ts(r), idx)
         buckets[bucket_key].append((order_key, r))
-        class_trials_order[tc].append((order_key, bucket_key))
+        if r.get("cause") not in NON_MODEL_CAUSES:
+            class_trials_order[tc].append((order_key, bucket_key))
     for tc_seq in class_trials_order.values():
         tc_seq.sort(key=lambda x: x[0])
     stats: dict[tuple[str, str, str], dict] = {}
@@ -214,10 +231,11 @@ def _fold_stats(
         items = [r for _, r in keyed_items]
         m, trials = cat.get(mkey), len(items)
         landed = sum(1 for r in items if r.get("landed"))
-        first_pass = sum(1 for r in items if r.get("landed") and not r.get("rework") and int(r.get("attempt", 1) or 1) <= 1)
+        capability = [r for r in items if r.get("cause") not in NON_MODEL_CAUSES]
+        first_pass = sum(1 for r in capability if r.get("landed") and not r.get("rework") and int(r.get("attempt", 1) or 1) <= 1)
         walls = [w for r in items if (w := wall_seconds(r)) is not None]
-        fpr = round((first_pass + 1) / (trials + 2), 4)
-        ndr = round(sum(1 for r in items if r.get("no_diff")) / trials, 4) if trials else 0.0
+        fpr = round((first_pass + 1) / (len(capability) + 2), 4)
+        ndr = round(sum(1 for r in capability if r.get("no_diff")) / len(capability), 4) if capability else 0.0
         total_usd, costed_landings = 0.0, 0
         for r in items:
             if (cost := _run_cost_usd(r, m, cat)) is not None:
@@ -228,11 +246,12 @@ def _fold_stats(
         if evidence is not None:
             demotions[bucket_key] = evidence
         first_attempts = _first_attempts(items)
-        window = sum(1 for r in items if _run_ts(r) >= cutoff_ts)
+        window = sum(1 for r in capability if _run_ts(r) >= cutoff_ts)
         trigger = None if evidence is None else ("first_pass" if evidence["first_pass_rate"] < DEMOTION_THRESHOLD else "no_diff")
         stats[bucket_key] = {
+            "priced": bool(m and m.price),
             "first_pass": _first_pass_evidence(first_attempts),
-            "first_pass_excl_package": _first_pass_evidence([r for r in first_attempts if r.get("cause") != "package"]),
+            "first_pass_excl_package": _first_pass_evidence([r for r in first_attempts if r.get("cause") not in PACKAGE_CAUSES]),
             "demotion": {"demoted": evidence is not None, "trigger": trigger, "window_trials": window,
                          "min_trials": floor, "threshold": DEMOTION_THRESHOLD},
             "model": mkey, "effort": eff, "trials": trials, "landed": landed, "first_pass_rate": fpr,
@@ -349,6 +368,13 @@ def recommend(repo: Path, cfg, task_class: str = "medium", prompt_tokens: int = 
     near_models: set[str] = set()
     accounts: dict[str, str] = {}
 
+    # Pending local dispatches are a soft spread signal. Enforce capacity using
+    # the same supervisor liveness and identity checks as build admission.
+    local_runs = [r for r in state.list_runs(repo) if r.state in state.LIVENESS_STATES and not state.is_foreign(r)]
+    busy_executors = {r.executor for r in local_runs}
+    live_counts = Counter(r.executor for r in local_runs if state.supervisor_alive(r))
+    exploration_slot = class_trials % EXPLORE_EVERY == 0
+
     for m in cat.values():
         eff = automatic_effort(m.default_effort or (m.efforts[0] if m.efforts else "default"))
         st = stats.get((tclass, m.key, eff))
@@ -359,6 +385,8 @@ def recommend(repo: Path, cfg, task_class: str = "medium", prompt_tokens: int = 
             ok_p, why_p, acct = _check_provider(m, cfg, bin_cache)
             ctx = (m.limits or {}).get("context") or (m.context_k * 1000)
             if not ok_p: reason = why_p
+            elif live_counts[m.executor] >= executors.spec_for(m.executor, cfg).max_concurrent:
+                reason = "executor at max_concurrent"
             elif prompt_tokens > 0 and prompt_tokens > ctx: reason = f"context {ctx} < {prompt_tokens}"
             elif (qst := quota_status(acct, groups)) in ("paused", "backoff"): reason = f"quota {qst}"
             elif (used := reserved_usage(acct, groups)) is not None:
@@ -367,6 +395,8 @@ def recommend(repo: Path, cfg, task_class: str = "medium", prompt_tokens: int = 
                 display_reason = (f"held in reserve for the orchestrator ({round((1 - used) * 100)}% left, "
                                   f"reserve at {round((1 - reserve_at) * 100)}% left)")
             elif qst == "near": near_models.add(m.key)
+        if not reason and not m.price and st is None and not exploration_slot:
+            reason = "unpriced and awaiting exploration"
         accounts[m.key] = acct
         candidates.append({
             "model": m.key, "effort": eff, "executor": m.executor, "cost": m.cost,
@@ -400,11 +430,6 @@ def recommend(repo: Path, cfg, task_class: str = "medium", prompt_tokens: int = 
         (m.key, eff): demotions.get((tclass, m.key, eff)) for m, eff, _ in eligible
     }, events, now)
 
-    try:
-        busy_executors = {r.executor for r in state.list_runs(Path(repo)) if r.state in state.LIVENESS_STATES}
-    except OSError:
-        busy_executors = set()
-
     near_suffix = lambda mkey: "; provider near its limit" if mkey in near_models else ""
 
     pool = [x for x in eligible if not (x[2] and x[2]["demoted"])] or eligible
@@ -432,26 +457,26 @@ def recommend(repo: Path, cfg, task_class: str = "medium", prompt_tokens: int = 
         rm, reff, _ = retests[0]
         return Recommendation(model=rm.key, effort=reff, exploratory=True, candidates=candidates,
                               reason=f"retesting demoted model after {DEMOTION_COOLDOWN_RUNS}-run cooldown{reason_suffix}{near_suffix(rm.key)}")
-    if (measured := [x for x in pool if x[2] and x[2]["trials"] >= MIN_TRIALS and x[2]["effective_cost_per_landed"] is not None]):
-        measured.sort(key=lambda x: (x[0].executor in busy_executors, x[0].key in near_models, x[2]["effective_cost_per_landed"], -x[2]["first_pass_rate"], _tier_rank(x[0])))
+    if (measured := [x for x in pool if x[2] and x[2]["trials"] >= MIN_TRIALS and x[2]["priced"] and x[2]["effective_cost_per_landed"] is not None]):
+        measured.sort(key=lambda x: (x[0].key in near_models, x[2]["effective_cost_per_landed"],
+                                     -x[2]["first_pass_rate"], x[0].executor in busy_executors, _tier_rank(x[0])))
         best_m, best_eff, best_st = measured[0]
         cheaper = [x for x in pool if (x[2]["trials"] if x[2] else 0) < MIN_TRIALS
                    and (_tier_rank(x[0]) < _tier_rank(best_m) or _ref_price(x[0]) < _ref_price(best_m))]
-        if tclass == "small" and cheaper and class_trials % EXPLORE_EVERY == 0:
+        if tclass == "small" and cheaper and exploration_slot:
             cheaper.sort(key=lambda x: (x[0].executor in busy_executors, x[0].key in near_models, _tier_rank(x[0]), (x[2]["trials"] if x[2] else 0)))
             em, eeff, est = cheaper[0]
             return Recommendation(model=em.key, effort=eeff, exploratory=True, candidates=candidates,
                                   reason=f"exploring cheaper unmeasured model ({est['trials'] if est else 0}/{MIN_TRIALS} trials in {tclass}){reason_suffix}{near_suffix(em.key)}")
         measured_executors = {x[0].executor for x in measured}
         untried = [x for x in pool if x[0].executor not in measured_executors and (x[2]["trials"] if x[2] else 0) < MIN_TRIALS]
-        if tclass in ("small", "medium") and untried and class_trials % EXPLORE_EVERY == 0:
+        if tclass == "small" and untried and exploration_slot:
             untried.sort(key=lambda x: (x[0].executor in busy_executors, x[0].key in near_models, _tier_rank(x[0]), (x[2]["trials"] if x[2] else 0)))
             em, eeff, est = untried[0]
             return Recommendation(model=em.key, effort=eeff, exploratory=True, candidates=candidates,
                                   reason=f"exploring untried provider ({em.executor}, {est['trials'] if est else 0}/{MIN_TRIALS} trials in {tclass}){reason_suffix}{near_suffix(em.key)}")
-        estimate = " est." if not best_m.price else ""
         return Recommendation(model=best_m.key, effort=best_eff, exploratory=False, candidates=candidates,
-                              reason=f"cheapest capable (${best_st['effective_cost_per_landed']:.4f}/landed{estimate}, {best_st['first_pass_rate']:.0%} first-pass, n={best_st['trials']}){reason_suffix}{near_suffix(best_m.key)}")
+                              reason=f"cheapest capable (${best_st['effective_cost_per_landed']:.4f}/landed, {best_st['first_pass_rate']:.0%} first-pass, n={best_st['trials']}){reason_suffix}{near_suffix(best_m.key)}")
 
     pool.sort(key=lambda x: (
         (x[0].executor in busy_executors, x[0].key in near_models, (x[2]["trials"] if x[2] else 0), _tier_rank(x[0]))

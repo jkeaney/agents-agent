@@ -1,5 +1,7 @@
 """Tests for empirical cheapest-capable routing (`agent_pipeline.selection.route`)."""
+import contextlib
 import hashlib
+import io
 import json
 import os
 import tempfile
@@ -7,7 +9,7 @@ import time
 from pathlib import Path
 from unittest import mock
 
-from agent_pipeline import state
+from agent_pipeline import cli, state
 from agent_pipeline.config import load_config
 from agent_pipeline.quota import QuotaBook
 from agent_pipeline.scoring.log import append_run, record_outcome
@@ -176,7 +178,7 @@ class RouteTests(HermeticTestCase):
         self.assertEqual(rec.model, "haiku")
         self.assertFalse(rec.exploratory)
 
-    def test_unpriced_model_uses_tier_estimate_when_compared_with_priced_model(self):
+    def test_unpriced_model_uses_reference_price_only_for_fallback(self):
         self._write_cfg('[accounts]\nenabled = ["claude", "qwen"]\n')
         cfg = load_config(self.repo)
         for i in range(3):
@@ -189,12 +191,20 @@ class RouteTests(HermeticTestCase):
         self.assertFalse(rec.exploratory)
         candidates = {c["model"]: c for c in rec.candidates}
         ref = route._ref_price(load_catalogue()["qwen3.8-flash"])
-        self.assertGreater(candidates["qwen3.8-flash"]["effective_cost_per_landed"], 0)
-        self.assertAlmostEqual(candidates["qwen3.8-flash"]["effective_cost_per_landed"], ref)
+        self.assertEqual(ref, 1.0)
+        self.assertEqual(candidates["qwen3.8-flash"]["trials"], 3)
+        self.assertIsNone(candidates["qwen3.8-flash"]["effective_cost_per_landed"])
 
         rec_estimated = route.recommend(self.repo, cfg, task_class="small", exclude=["haiku"])
         self.assertEqual(rec_estimated.model, "qwen3.8-flash")
-        self.assertIn(f"${ref:.4f}/landed est.", rec_estimated.reason)
+        self.assertIn(f"${ref:.2f}/1M ref", rec_estimated.reason)
+
+        # An explicit USD observation is reportable even for an unpriced model.
+        record_outcome(self.repo, "q0", "landed", cost_usd=0.01)
+        rec = route.recommend(self.repo, cfg, task_class="small")
+        flash = next(c for c in rec.candidates if c["model"] == "qwen3.8-flash")
+        self.assertEqual(flash["effective_cost_per_landed"], 0.01)
+        self.assertEqual(rec.model, "haiku")
 
     def test_cost_per_landed_excludes_runs_without_usage_or_recorded_cost(self):
         self._write_cfg('[accounts]\nenabled = ["claude"]\n')
@@ -289,17 +299,19 @@ class RouteTests(HermeticTestCase):
         rec_all_busy = route.recommend(self.repo, cfg, task_class="medium")
         self.assertTrue(rec_all_busy.model)
 
-    def test_untried_provider_exploration_on_medium(self):
+    def test_medium_keeps_measured_winner_on_exploration_slot(self):
         self._write_cfg('[accounts]\nenabled = ["claude", "qwen"]\n'
                         '[models]\ndisabled = ["haiku", "sonnet", "qwen3.8-max", "qwen3.8-flash"]\n')
         cfg = load_config(self.repo)
-        # 4 trials of opus (claude) on medium -> class_trials % EXPLORE_EVERY == 0 -> explore untried provider qwen.
+        # Even on an exploration slot, a measured medium model wins.
         for i in range(4):
             self._log_attempt(f"op-m{i}", model="opus", cls="medium", outcome="landed", wall_s=10.0)
         rec = route.recommend(self.repo, cfg, task_class="medium")
-        self.assertEqual(rec.model, "qwen4-max")
-        self.assertTrue(rec.exploratory)
-        self.assertIn("exploring untried provider", rec.reason)
+        self.assertEqual(rec.model, "opus")
+        self.assertFalse(rec.exploratory)
+        self.assertIn("cheapest capable", rec.reason)
+        untried = next(c for c in rec.candidates if c["model"] == "qwen4-max")
+        self.assertEqual((untried["eligible"], untried["trials"]), (True, 0))
 
         # At 5 trials (5 % 4 != 0), exploit measured opus.
         self._log_attempt("op-m4", model="opus", cls="medium", outcome="landed", wall_s=10.0)
@@ -571,6 +583,214 @@ class RouteTests(HermeticTestCase):
         if cause:
             state.append_log(self.repo, {"event": "outcome", "run_id": rid, "ts": time.time(), "cause": cause})
 
+    def _cli(self, *argv):
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            code = cli.main(["--repo", str(self.repo), *argv])
+        self.assertEqual(code, 0)
+        return out.getvalue()
+
+    def test_non_model_reworks_preserve_capability(self):
+        model = "gpt-6.1-terra"
+        for i, cause in enumerate(("package", "stale_premise", "package_scope", "package_verify")):
+            self._log_cause(f"pkg-{i}", cause, executor="codex", model=model, outcome="rework", no_diff=True)
+        self.assertFalse(self._fp_row(model)["demoted"])
+        self._log_cause("env", "environment", executor="codex", model=model, outcome="rework", no_diff=True)
+        self._log_attempt("ok", executor="codex", model=model)
+        row = self._fp_row(model)
+        self.assertEqual(row["trials"], 6)
+        self.assertEqual(row["first_pass"]["trials"], 6)
+        self.assertAlmostEqual(row["first_pass_rate"], 0.6667)
+        self.assertEqual(row["first_pass_excl_package"]["trials"], 2)
+        self.assertEqual(row["no_diff_rate"], 0)
+        self.assertFalse(row["demoted"])
+
+    def test_auto_rework_exclusion_uses_record_or_latest_rework(self):
+        from agent_pipeline.commands import build
+        from agent_pipeline.config import ConfigError
+        prior = state.RunRecord(run_id="prior", item_id="task", executor="codex", model="gpt-6.1-terra",
+                                branch="trunk", state="rework")
+        for cause, in_record in (("package", True), ("stale_premise", False), ("environment", False), ("model", False)):
+            with self.subTest(cause=cause):
+                prior.cause = cause if in_record else None
+                state.save_run(self.repo, prior)
+                if not in_record:
+                    state.append_log(self.repo, state.run_event(prior, "rework", cause=cause))
+                with mock.patch.object(build, "_resolve_model", side_effect=ConfigError("end probe")) as resolve:
+                    with contextlib.redirect_stderr(io.StringIO()):
+                        self.assertEqual(cli.main(["--repo", str(self.repo), "run", "repair", "--item", "task"]), 2)
+                self.assertEqual(resolve.call_args.kwargs["exclude"], {prior.model} if cause == "model" else None)
+
+    def test_frontier_reference_price_is_never_measured_usd(self):
+        cat = load_catalogue()
+        astra, sol = cat["gpt-6.3-astra"], cat["gpt-6.2-sol"]
+        self.assertEqual(route._ref_price(astra), 20)
+        self.assertGreater(route._ref_price(astra), route._ref_price(sol))
+        self._log_attempt("usage", executor="codex", model=astra.key)
+        row = self._fp_row(astra.key)
+        self.assertFalse(row["priced"])
+        self.assertIsNone(row["effective_cost_per_landed"])
+        record_outcome(self.repo, "usage", "landed", cost_usd=0.12)
+        self.assertEqual(self._fp_row(astra.key)["effective_cost_per_landed"], 0.12)
+
+    def test_unpriced_zero_trial_waits_for_exploration_slot(self):
+        self._write_cfg('[accounts]\nenabled = ["codex"]\n')
+        cfg = load_config(self.repo)
+        model = "gpt-6.3-astra"
+        exclude = set(load_catalogue()) - {model}
+        self._log_attempt("other", cls="small")
+        self.assertFalse(route.recommend(self.repo, cfg, "small", exclude=exclude).model)
+        for i in range(3):
+            self._log_attempt(f"other-{i}", cls="small")
+        rec = route.recommend(self.repo, cfg, "small", exclude=exclude)
+        self.assertEqual((rec.model, rec.exploratory), (model, True))
+
+    def test_measured_price_precedes_partial_executor_load(self):
+        self._write_cfg('[accounts]\nenabled = ["claude", "codex"]\n')
+        cfg = load_config(self.repo)
+        cheap, expensive = "gpt-6.2-sol", "sonnet"
+        exclude = set(load_catalogue()) - {cheap, expensive}
+        for i in range(3):
+            self._log_attempt(f"cheap-{i}", executor="codex", model=cheap, effort="low", cls="small",
+                              tokens={"input": 5000})
+            self._log_attempt(f"expensive-{i}", model=expensive, cls="small", tokens={"input": 985000})
+        for n, expected in ((1, cheap), (2, expensive)):
+            state.save_run(self.repo, state.RunRecord(run_id=f"live-{n}", executor="codex", state="running",
+                                                      supervisor_pid=os.getpid()))
+            rec = route.recommend(self.repo, cfg, "small", exclude=exclude)
+            self.assertEqual(rec.model, expected)
+            if n == 2:
+                row = next(c for c in rec.candidates if c["model"] == cheap)
+                self.assertEqual((row["eligible"], row["reason"]), (False, "executor at max_concurrent"))
+
+    def test_reviewer_inherits_normalized_builder_class(self):
+        from agent_pipeline.commands import build
+        from agent_pipeline.config import ConfigError
+        self._write_cfg('[accounts]\nenabled = ["claude", "codex"]\n[roles]\nreviewers = ["claude"]\n')
+        builder = state.RunRecord(run_id="builder", executor="codex", account="codex", cls="heavy",
+                                  state="exited", branch="trunk")
+        state.save_run(self.repo, builder)
+        role = ["--role", "reviewer", "--of", "builder"]
+        for override, expected, model in (([], "large", "opus"), (["medium"], "medium", "sonnet")):
+            args = ["--class", *override] if override else []
+            rec = json.loads(self._cli("models", "recommend", *role, *args, "--json"))
+            self.assertEqual(rec["model"], model)
+            args = ["--task-class", *override] if override else []
+            with mock.patch.object(build, "_resolve_model", side_effect=ConfigError("end probe")) as resolve:
+                with contextlib.redirect_stderr(io.StringIO()):
+                    self.assertEqual(cli.main(["--repo", str(self.repo), "run", "review", *role, *args]), 2)
+            self.assertEqual(resolve.call_args.args[4], expected)
+
+    def test_models_list_flags_and_wait_cost_provenance(self):
+        model = "gpt-6.3-astra"
+        self._log_attempt("sol", executor="codex", model="gpt-6.2-sol")
+        rows = json.loads(self._cli("models", "list", "--all", "--json"))["models"]
+        priced = next(r for r in rows if r["key"] == "gpt-6.2-sol")
+        self.assertFalse(priced["unpriced"])
+        self.assertFalse(priced["unmeasured"])
+        row = next(r for r in rows if r["key"] == model)
+        self.assertTrue(row["unpriced"])
+        self.assertTrue(row["unmeasured"])
+        table = self._cli("models", "list", "--all")
+        line = next(line for line in table.splitlines() if line.split()[0] == model)
+        self.assertIn("unpriced", line)
+        self.assertIn("0*", line)
+        share = {"5h": 0.01, "weekly": None}
+        for key, source in ((model, "unpriced"), ("gpt-6.2-sol", "list_price")):
+            rec = state.RunRecord(run_id=key, executor="codex", model=key, state="exited", window_share=share)
+            state.save_run(self.repo, rec)
+            payload = json.loads(self._cli("wait", key))
+            self.assertEqual((payload["window_share"], payload["cost_source"]), (share, source))
+            self.assertIsNone(payload["cost_est"])
+
+    def test_wait_estimates_priced_models_with_partial_cache_prices(self):
+        cat = load_catalogue()
+        m = 1_000_000
+        cases = (  # Absent cache rates derive from the input rate, as in routing (cache_read 0.1x, cache_write 1.25x).
+            ("gemini-4-neon", "agy", {"input": m, "output": m, "cache_read": m, "cache_write": m}, 21.9),
+            ("k3.1-pro", "claude-kimi", {"input": m, "output": 0, "cache_read": 2 * m, "cache_write": m}, 4.9),
+            ("sonnet", "claude", {"input": m, "output": 0, "cache_read": 0, "cache_write": m}, 4.5),
+        )
+        for key, executor, usage, expected in cases:
+            with self.subTest(model=key):
+                if key != "sonnet": self.assertNotIn("cache_write", cat[key].price)  # partial price tables
+                rec = state.RunRecord(run_id=f"w-{key}", executor=executor, model=key, state="exited", usage_norm=usage)
+                state.save_run(self.repo, rec)
+                payload = json.loads(self._cli("wait", rec.run_id))
+                self.assertEqual(payload["cost_source"], "list_price")
+                self.assertAlmostEqual(payload["cost_est"], expected)
+                self.assertAlmostEqual(payload["cost_est"], route._tokens_usd(usage, cat[key]))
+                self.assertAlmostEqual(state.load_run(self.repo, rec.run_id).cost_est, expected)
+
+    def test_explicit_zero_cache_write_rate_is_preserved_in_routing_and_wait(self):
+        from agent_pipeline.commands import wait
+        m = 1_000_000
+        usage = {"input": 0, "output": 0, "cache_read": 0, "cache_write": m}
+        cat = load_catalogue()
+        for price, expected in (({"input": 2, "output": 10, "cache_write": 0}, 0.0),
+                                ({"input": 2, "output": 10, "cache_write_ratio": 0}, 0.0),
+                                ({"input": 2, "output": 10}, 2.5)):  # missing rate keeps the 1.25x fallback
+            with self.subTest(price=price):
+                cat["sonnet"] = cat["sonnet"]._replace(price=price)
+                self.assertEqual(route.token_rates(price)["cache_write"], expected)
+                self.assertAlmostEqual(route._tokens_usd(usage, cat["sonnet"]), expected)
+                rid = f"zero-cw-{len(price)}-{expected}"
+                with mock.patch.object(route, "load_catalogue", return_value=cat):
+                    rows = route._fold_stats({rid: {"run_id": rid, "executor": "claude", "model": "sonnet",
+                                                    "effort": "medium", "task_class": "small", "landed": True,
+                                                    "outcome": "landed", "tokens": usage}}, cat)[0]
+                self.assertAlmostEqual(rows[("small", "sonnet", "medium")]["effective_cost_per_landed"], expected)
+                rec = state.RunRecord(run_id=f"w-{rid}", executor="claude", model="sonnet", state="exited", usage_norm=usage)
+                state.save_run(self.repo, rec)
+                with mock.patch.object(wait, "load_catalogue", return_value=cat):
+                    payload = json.loads(self._cli("wait", rec.run_id))
+                self.assertEqual(payload["cost_source"], "list_price")
+                self.assertAlmostEqual(payload["cost_est"], expected)
+
+    def test_unpriced_frontier_ranks_at_tier_price_against_priced_frontier(self):
+        self._write_cfg('[accounts]\nenabled = ["claude", "codex"]\n')
+        cfg = load_config(self.repo)
+        cat = load_catalogue()
+        unpriced, priced = cat["gpt-6.3-astra"], cat["opus"]
+        exclude = set(cat) - {unpriced.key, priced.key}
+        self.assertEqual((route._ref_price(unpriced), route._ref_price(priced)), (20.0, 16.0))
+        fresh = route.recommend(self.repo, cfg, "large", exclude=exclude)
+        by_key = {c["model"]: c for c in fresh.candidates}
+        self.assertTrue(by_key[unpriced.key]["eligible"])
+        self.assertEqual((fresh.model, fresh.exploratory), (priced.key, True))
+        self.assertIn("$16.00/1M ref", fresh.reason)
+        for m in (unpriced, priced):
+            eff = route.automatic_effort(m.default_effort)
+            for i in range(3):
+                self._log_attempt(f"{m.key}-{i}", executor=m.executor, model=m.key, effort=eff, cls="large",
+                                  tokens={"input": 1_000_000})
+        rec = route.recommend(self.repo, cfg, "large", exclude=exclude)
+        by_key = {c["model"]: c for c in rec.candidates}
+        self.assertEqual((by_key[unpriced.key]["trials"], by_key[unpriced.key]["eligible"]), (3, True))
+        self.assertIsNone(by_key[unpriced.key]["effective_cost_per_landed"])
+        self.assertEqual(by_key[priced.key]["effective_cost_per_landed"], 4.0)
+        self.assertEqual((rec.model, rec.exploratory), (priced.key, False))
+        self.assertIn("cheapest capable ($4.0000/landed", rec.reason)
+
+    def test_medium_explores_untried_provider_when_every_measured_model_is_demoted(self):
+        for untried, slot_only in (("qwen4-max", False), ("qwen3.8-max", True)):
+            with self.subTest(untried=untried):
+                self.setUp()
+                disabled = sorted({"haiku", "opus", "qwen4-max", "qwen3.8-max", "qwen3.8-flash"} - {untried})
+                self._write_cfg('[accounts]\nenabled = ["claude", "qwen"]\n'
+                                f'[models]\ndisabled = {json.dumps(disabled)}\n')
+                cfg = load_config(self.repo)
+                for i, outcome in enumerate(("landed", "rework", "rework", "rework", "rework")):
+                    self._log_attempt(f"s-{i}", model="sonnet", cls="medium", outcome=outcome)
+                    if i < 3: continue
+                    rec = route.recommend(self.repo, cfg, "medium")
+                    by_key = {c["model"]: c for c in rec.candidates}
+                    self.assertTrue(by_key["sonnet"]["demoted"])
+                    self.assertIsNotNone(by_key["sonnet"]["effective_cost_per_landed"])
+                    explore = not slot_only or (i + 1) % route.EXPLORE_EVERY == 0
+                    self.assertEqual((rec.model, rec.exploratory), (untried, True) if explore else ("sonnet", False))
+                    self.assertEqual(by_key[untried]["trials"], 0)
+
     def test_wilson_three_of_three(self):
         lo, hi = route.wilson95(3, 3)
         self.assertTrue(0.43 <= lo <= 0.44, lo)
@@ -599,8 +819,10 @@ class RouteTests(HermeticTestCase):
         ex = row["first_pass_excl_package"]
         self.assertEqual((ex["successes"], ex["trials"], ex["rate_raw"]), (0, 0, None))
         self.assertAlmostEqual(ex["rate_smoothed"], 0.5)
-        self.assertEqual(row["demotion"]["trigger"], "first_pass")
-        self.assertTrue(row["demotion"]["demoted"])
+        self.assertIsNone(row["demotion"]["trigger"])
+        self.assertFalse(row["demotion"]["demoted"])
+        self.assertEqual(row["demotion"]["window_trials"], 0)
+        self.assertEqual(row["first_pass_rate"], 0.5)
 
     def test_first_pass_retry_counts_once_and_reviews_excluded(self):
         self._write_cfg('[accounts]\nenabled = ["claude"]\n')
@@ -649,7 +871,7 @@ def _fixture_runs() -> list[dict]:
     return runs
 
 
-def _replay(floor: int, *, exclude_package: bool) -> dict:
+def _replay(floor: int) -> dict:
     """Fold the fixture into per-(model, class) buckets and ask `_demotion_status` for each.
 
     `final` is the set demoted at the end of the window; `events` the buckets demoted after any of
@@ -659,13 +881,12 @@ def _replay(floor: int, *, exclude_package: bool) -> dict:
                     key=lambda x: x[:2])
     seq: dict[str, list] = {}
     buckets: dict[tuple[str, str], list] = {}
-    all_items: dict[tuple[str, str], list] = {}
     for ts, i, r in trials:
         key = (r["model"], r["task_class"])
-        all_items.setdefault(key, []).append(((ts, i), r))
+        if r.get("cause") in route.NON_MODEL_CAUSES:
+            continue
         seq.setdefault(r["task_class"], []).append(((ts, i), (r["task_class"], r["model"], "")))
-        if not (exclude_package and r.get("cause") == "package"):
-            buckets.setdefault(key, []).append(((ts, i), r))
+        buckets.setdefault(key, []).append(((ts, i), r))
     final, events, persistent = set(), set(), set()
     for key, keyed in buckets.items():
         bk = (key[1], key[0], "")
@@ -676,8 +897,7 @@ def _replay(floor: int, *, exclude_package: bool) -> dict:
                 events.add(key)
         if route._demotion_status([r for _, r in keyed], bk, seq[key[1]], _FIXTURE_NOW - 30 * _DAY, floor=floor)[0]:
             final.add(key)
-        if sum(1 for _, r in all_items[key] if r.get("cause") != "package"
-               and not (r["landed"] and not r["rework"] and r["attempt"] <= 1)) >= 12:
+        if sum(1 for _, r in keyed if not (r["landed"] and not r["rework"] and r["attempt"] <= 1)) >= 12:
             persistent.add(key)
     return {"final": final, "events": events, "missed": persistent - final}
 
@@ -747,25 +967,24 @@ class DemotionFloorTests(HermeticTestCase):
     def test_candidate_rule_excludes_package_reworks(self):
         pkg = [{"landed": False, "rework": True, "attempt": 1, "cause": "package", "last_ts": 900.0 + i} for i in range(4)]
         items = _bucket(5) + pkg
-        eligible = [r for r in items if r.get("cause") != "package"]
-        self.assertIsNotNone(self._status(items, floor=9)[0])  # 9 raw trials reach the floor
-        self.assertIsNone(self._status(eligible, floor=9)[0])  # only 5 are eligible
+        self.assertIsNone(self._status(items, floor=9)[0])
+        self.assertEqual(self._status(items, floor=5)[0]["trials"], 5)
         nulls = [{**r, "cause": None} for r in _bucket(9)]  # a null cause is eligible
-        self.assertIsNotNone(self._status([r for r in nulls if r.get("cause") != "package"], floor=9)[0])
+        self.assertIsNotNone(self._status(nulls, floor=9)[0])
 
     def test_replay_floors(self):
         self.assertEqual(len(_fixture_runs()), 314)
-        # Floor 3 is today's rule over every trial; floors 9 and 12 are the candidate (package reworks excluded).
-        res = {f: _replay(f, exclude_package=f != 3) for f in _FLOORS}
+        # Compare all three floors on the same capability trials and cooldown history.
+        res = {f: _replay(f) for f in _FLOORS}
         base = res[3]["final"]
         table = {f: (len(r["final"]), len(r["final"] ^ base), len(r["events"]), len(r["missed"])) for f, r in res.items()}
         # (demoted buckets, differs from floor 3, demotion events, missed persistent failures)
-        self.assertEqual(table, {3: (12, 0, 21, 1), 9: (5, 7, 8, 1), 12: (5, 7, 6, 1)}, table)
+        self.assertEqual(table, {3: (11, 0, 19, 1), 9: (5, 6, 8, 1), 12: (5, 6, 6, 1)}, table)
         self.assertLessEqual(res[9]["final"], base)
         self.assertLessEqual(res[12]["final"], res[9]["final"])
         for f in _FLOORS:
             self.assertLessEqual(res[f]["final"], res[f]["events"])
-            self.assertEqual(res[f]["missed"], {("m1", "standard")})  # 16 eligible failures, cooldown expired (32 runs since)
+            self.assertEqual(res[f]["missed"], {("m1", "standard")})  # cooldown expired
         # Candidate decision: rejected, a floor-9 bucket has a missed persistent failure.
         self.assertTrue(res[9]["missed"])
 

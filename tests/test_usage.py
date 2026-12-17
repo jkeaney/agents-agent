@@ -31,10 +31,11 @@ class ReaderInterfaceTests(HermeticTestCase):
 
         repo = make_repo(self.repo)
         cfg = load_config(repo)
-        model = Model("test-model", "claude", "test-model", "claude", 100, "plan")
+        model = Model("test-model", "claude", "test-model", "claude", 100, "plan",
+                      price={"input": 1.0, "output": 5.0})
         stats = {("small", model.key, "default"): {
             "trials": route.MIN_TRIALS, "landed": route.MIN_TRIALS, "first_pass_rate": 1.0,
-            "effective_cost_per_landed": 0.1, "demoted": False,
+            "priced": True, "effective_cost_per_landed": 0.1, "demoted": False,
         }}
 
         def reject_attribute(name):

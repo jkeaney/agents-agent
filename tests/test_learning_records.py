@@ -189,7 +189,7 @@ class LearningRecordsTests(_RepoCase):
             self.assertIn(part, out)
 
     def test_stats_shows_first_pass_evidence_json_and_plain(self):
-        for i, cause in enumerate(("package", "package", "model")):
+        for i, cause in enumerate(("package", "stale_premise", "model")):
             append_run(self.repo, {"run_id": f"f{i}", "item_id": f"AP-{i}", "model": "haiku", "cls": "medium",
                                    "outcome": "rework", "cause": cause})
         append_run(self.repo, {"run_id": "g", "item_id": "AP-9", "model": "haiku", "cls": "medium", "outcome": "landed"})
@@ -198,12 +198,20 @@ class LearningRecordsTests(_RepoCase):
         row, = [r for r in json.loads(out)["models"]["by_class"]["medium"] if r["model"] == "haiku"]
         self.assertEqual((row["first_pass"]["successes"], row["first_pass"]["trials"]), (1, 4))
         self.assertEqual((row["first_pass_excl_package"]["successes"], row["first_pass_excl_package"]["trials"]), (1, 2))
-        self.assertEqual(row["demotion"]["trigger"], "first_pass")
-        self.assertEqual(row["demotion"]["window_trials"], 4)
+        self.assertIsNone(row["demotion"]["trigger"])
+        self.assertFalse(row["demotion"]["demoted"])
+        self.assertEqual(row["demotion"]["window_trials"], 2)
+        self.assertEqual(row["first_pass_rate"], 0.5)
         code, out, err = self._run_cli("stats")
         self.assertEqual(code, 0, err)
         self.assertIn("first-pass 1/4 (1/2 excl. package) 95% ", out)
-        self.assertIn("first_pass", out)
+        self.assertNotIn("demoted by", out)
+
+        append_run(self.repo, {"run_id": "another-failure", "model": "haiku", "cls": "medium",
+                               "outcome": "rework", "cause": "model"})
+        code, out, err = self._run_cli("stats")
+        self.assertEqual(code, 0, err)
+        self.assertIn("demoted by first_pass over 3 trials", out)
 
 
 class RoutingExceptionTests(_RepoCase):

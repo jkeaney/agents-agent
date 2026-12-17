@@ -9,6 +9,8 @@ from .. import state, supervisor, worktree
 from ..config import load_config
 from ..scoring.log import read_log_file
 from ..selection.catalogue import load_catalogue
+from ..selection.route import token_rates
+from ..usage import is_finite_number
 from .common import _fail
 
 REPORT_MAX_CHARS = 4000
@@ -58,14 +60,21 @@ def register(sub) -> None:
     p.add_argument("--json", action="store_true", help="emit JSON (default)")
 
 
-def _estimate_cost(rec: state.RunRecord) -> float | None:
-    if rec.cost_est is not None: return rec.cost_est
-    if not isinstance(rec.usage_norm, dict): return None
+def _estimate_cost(rec: state.RunRecord) -> tuple[float | None, str]:
+    model = None
     with suppress(Exception):
-        m = next((x for x in load_catalogue().values() if x.executor == rec.executor and rec.model in (x.model_id, x.key)), None)
-        if m and m.price:
-            return round(sum((rec.usage_norm.get(k) or 0) * (m.price.get(k) or 0) for k in ("input", "output", "cache_read", "cache_write")) / 1e6, 6)
-    return None
+        model = next((m for m in load_catalogue().values()
+                      if m.executor == rec.executor and rec.model in (m.model_id, m.key)), None)
+    if not model or not model.price:
+        return rec.cost_est, "unpriced"
+    estimate = rec.cost_est
+    fields = ("input", "output", "cache_read", "cache_write")
+    usage, rates = rec.usage_norm or {}, token_rates(model.price)
+    if estimate is None and isinstance(usage, dict):
+        counts = {k: usage[k] for k in fields if usage.get(k) is not None}
+        if counts and all(is_finite_number(n) and n >= 0 and (n == 0 or k in rates) for k, n in counts.items()):
+            estimate = round(sum(n * rates.get(k, 0.0) for k, n in counts.items()) / 1e6, 6)
+    return estimate, "list_price"
 
 
 def _wait_tokens(usage_norm: dict | None) -> dict | None:
@@ -110,7 +119,8 @@ def _finalize(repo: Path, rec: state.RunRecord, *, mark_reported: bool = False, 
                 excluded = snapshot_excluded
                 rec.excluded = {"paths": excluded[:20], "count": len(excluded)}
         with suppress(RuntimeError, OSError): diff = worktree.diff_stat(Path(rec.worktree), rec.base_sha, repo=repo)
-    rec.diff_stat, rec.cost_est = diff, _estimate_cost(rec)
+    rec.diff_stat = diff
+    rec.cost_est, cost_source = _estimate_cost(rec)
     state.patch_run(repo, rec, (*state.WAIT_FIELDS, "notes") if snapshot_failed else state.WAIT_FIELDS)
     events = read_log_file(state.state_dir(repo, create=False) / "runs.jsonl")
     if not any(e.get("event") == "attempt" and e.get("run_id") == rec.run_id for e in events): state.settle_attempt(repo, rec)
@@ -125,6 +135,7 @@ def _finalize(repo: Path, rec: state.RunRecord, *, mark_reported: bool = False, 
         "run_id": rec.run_id, "item_id": rec.item_id, "model": f"{rec.executor}/{rec.model}", "status": rec.outcome or rec.state,
         **state.role_fields(rec), "exit": rec.exit_code, **({"stop_reason": rec.stop_reason} if rec.stop_reason else {}),
         "tokens": _wait_tokens(rec.usage_norm), "cost_est": rec.cost_est,
+        "cost_source": cost_source, "window_share": rec.window_share,
         "wall_s": round(rec.ended - rec.started, 2) if rec.ended and rec.started else None,
         "diff_stat": diff, "excluded": rec.excluded or {"paths": [], "count": 0}, "worktree_path": rec.worktree,
         "snapshot": rec.snapshot, **({"snapshot_absent": snapshot_absent} if snapshot_absent is not None else {}),

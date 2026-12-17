@@ -8,8 +8,9 @@ from pathlib import Path
 from .. import state, supervisor, worktree
 from ..config import CLASS_DEADLINES, Config, ConfigError, normalize_task_class
 from ..executors import codex_sandbox, default_effort_for, spec_for
+from ..scoring.log import read_log
 from ..selection.catalogue import load_catalogue
-from ..selection.route import automatic_effort, is_review_item
+from ..selection.route import NON_MODEL_CAUSES, automatic_effort, is_review_item
 from ..state import (LIVENESS_STATES, AmbiguousRun, RunRecord, list_runs, resolve_run, role_fields, save_run,
                      state_dir)
 from .common import _driver_errors, _fail, _load
@@ -150,6 +151,15 @@ def _prior_rework(repo: Path, item_id: str | None) -> RunRecord | None:
     return None
 
 
+def _rework_cause(repo: Path, prior: RunRecord) -> str | None:
+    if prior.cause:
+        return prior.cause
+    for event in reversed(read_log(repo)):
+        if event["run_id"] == prior.run_id and (event["event"] == "rework" or event.get("outcome") == "rework"):
+            return event.get("cause")
+    return None
+
+
 def _builder_run(repo: Path, ident: str | None) -> tuple[RunRecord | None, str, int | None]:
     """The finished builder run a reviewer reviews, and its account; or an exit code."""
     if not ident: return None, "", _fail("--role reviewer needs --of RUN_OR_ITEM", 2)
@@ -219,9 +229,11 @@ def run(args) -> int:
         except (RuntimeError, OSError) as exc: return _fail(str(exc).splitlines()[0] if str(exc) else exc.__class__.__name__, 2)
         if refusal is not None: return _fail(refusal, 2)
 
-        task_class = normalize_task_class(args.task_class or cfg.models.default_class or "medium")
+        task_class = normalize_task_class(args.task_class or (builder.cls if builder else None) or cfg.models.default_class or "medium")
         prompt_tokens_est = max(1, len(prompt) // 4)
-        exclude = {prior.model} if (args.model is None and prior is not None and prior.model) else None
+        exclude = None
+        if args.model is None and prior and prior.model and _rework_cause(repo, prior) not in NON_MODEL_CAUSES:
+            exclude = {prior.model}
         none_reason = f"no reviewer from a provider other than {builder_account}" if builder is not None else None
         try: executor, model_id, account, effort, explore, basis, route_reason = _resolve_model(repo, cfg, args.model, args.effort, task_class, prompt_tokens_est, exclude=exclude, pool_exclude=pool_exclude, none_reason=none_reason)
         except (KeyError, ConfigError, ValueError) as exc: return _fail(str(exc), 2)

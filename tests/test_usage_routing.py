@@ -158,25 +158,40 @@ class UsageRoutingTests(HermeticTestCase):
         rec_near = self.recommend_full_at(2000.0, task_class="medium")
         self.assertEqual(rec_near.model, "sonnet")
 
-    def test_near_account_sorts_last_in_measured(self):
+    def test_unpriced_model_cannot_win_measured_usd_comparison(self):
         self._write_cfg('[accounts]\nenabled = ["claude", "qwen"]\n')
         for i in range(3):
             self._log_attempt(f"s{i}", model="sonnet", cls="medium")
             self._log_attempt(f"q{i}", executor="qwen", model="qwen3.8-max", effort="default", cls="medium")
         rec = self.recommend_full_at(1000.0, task_class="medium")
-        self.assertEqual(rec.model, "qwen3.8-max")  # cheaper measured cost per landed
+        self.assertEqual(rec.model, "sonnet")
+        self.assertFalse(rec.exploratory)
+        self.assertIn("/landed", rec.reason)
 
-        self._near_qwen_reader()
-        rec_near = self.recommend_full_at(2000.0, task_class="medium")
+    def test_near_account_sorts_last_in_measured_comparison(self):
+        self._write_cfg('[accounts]\nenabled = ["claude", "agy"]\n')
+        for i in range(3):
+            self._log_attempt(f"s{i}", model="sonnet", cls="small")
+            self._log_attempt(f"g{i}", executor="agy", model="gemini-4-hydrogen", cls="small")
+
+        rec = self.recommend_full_at(1000.0, task_class="small")
+        self.assertEqual(rec.model, "gemini-4-hydrogen")
+        self.assertFalse(rec.exploratory)
+        self.assertIn("/landed", rec.reason)
+
+        self.register_reader("agy", lambda *a, **kw: [usage.Reading("5h", 0.9, 5000.0, "fake", False)])
+        rec_near = self.recommend_full_at(2000.0, task_class="small")
+        self.assertTrue(next(c["eligible"] for c in rec_near.candidates if c["model"] == rec.model))
         self.assertEqual(rec_near.model, "sonnet")
         self.assertFalse(rec_near.exploratory)
+        self.assertIn("/landed", rec_near.reason)
 
     def test_near_account_sorts_last_in_cheaper_exploration(self):
         self._write_cfg('[accounts]\nenabled = ["claude", "qwen"]\n')
         for i in range(4):  # 4 trials in small -> 4 % EXPLORE_EVERY == 0 -> explore cheaper
             self._log_attempt(f"s{i}", model="sonnet", cls="small")
         rec = self.recommend_full_at(1000.0, task_class="small")
-        self.assertEqual(rec.model, "qwen3.8-max")  # flat tier, first in catalogue order
+        self.assertEqual(rec.model, "qwen3.8-flash")  # lower purpose-tier estimate than qwen3.8-max
         self.assertTrue(rec.exploratory)
 
         self._near_qwen_reader()
@@ -184,18 +199,35 @@ class UsageRoutingTests(HermeticTestCase):
         self.assertEqual(rec_near.model, "haiku")
         self.assertTrue(rec_near.exploratory)
 
-    def test_near_account_sorts_last_in_untried_exploration(self):
+    def test_measured_medium_keeps_winner_with_untried_providers(self):
         self._write_cfg('[accounts]\nenabled = ["claude", "qwen", "agy"]\n'
                         '[models]\ndisabled = ["sonnet", "qwen3.8-max"]\n')
         for i in range(4):
             self._log_attempt(f"o{i}", model="opus", cls="medium")
         rec = self.recommend_full_at(1000.0, task_class="medium")
-        self.assertEqual(rec.model, "qwen4-max")  # untried provider, flat tier
+        self.assertEqual(rec.model, "opus")
+        self.assertFalse(rec.exploratory)
+        self.assertIn("/landed", rec.reason)
+
+    def test_near_account_sorts_last_in_untried_provider_exploration(self):
+        self._write_cfg('[accounts]\nenabled = ["claude", "codex", "agy"]\n')
+        # Neither untried model is cheaper than haiku, so this reaches provider exploration.
+        catalogue = route.load_catalogue()
+        models = {key: catalogue[key] for key in ("haiku", "gpt-6-luna", "gemini-4-hydrogen")}
+        self.enterContext(mock.patch.object(route, "load_catalogue", return_value=models))
+        for i in range(4):
+            self._log_attempt(f"h{i}", model="haiku", cls="small")
+
+        rec = self.recommend_full_at(1000.0, task_class="small")
+        self.assertEqual(rec.model, "gpt-6-luna")
+        self.assertTrue(rec.exploratory)
         self.assertIn("exploring untried provider", rec.reason)
 
-        self._near_qwen_reader()
-        rec_near = self.recommend_full_at(2000.0, task_class="medium")
-        self.assertEqual(rec_near.model, "gemini-4-neon")  # cheapest untried with headroom
+        self.register_reader("codex", lambda *a, **kw: [usage.Reading("5h", 0.9, 5000.0, "fake", False)])
+        rec_near = self.recommend_full_at(2000.0, task_class="small")
+        self.assertTrue(next(c["eligible"] for c in rec_near.candidates if c["model"] == rec.model))
+        self.assertEqual(rec_near.model, "gemini-4-hydrogen")
+        self.assertTrue(rec_near.exploratory)
         self.assertIn("exploring untried provider", rec_near.reason)
 
     def test_near_account_sorts_last_in_retest(self):
