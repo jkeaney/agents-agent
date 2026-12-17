@@ -208,58 +208,65 @@ def run(args) -> int:
         return _fail("project.require_scope is set: pass at least one --files or --new-file path", 2)
     try: resources = _resources(cfg, args)
     except ValueError as exc: return _fail(str(exc), 2)
-    if (live := len(state.in_flight(repo))) >= cfg.limits.max_parallel:
-        return _fail(f"max_parallel reached: {live}/{cfg.limits.max_parallel} runs in flight; wait for one to finish or raise [limits] max_parallel", 3)
-    base_ref = args.base if args.base is not None else (builder.branch if builder is not None else prior.branch if prior is not None else None)
-    try: base_sha = worktree._resolve_base(repo, cfg, base_ref)
-    except (RuntimeError, OSError) as exc: return _fail(str(exc).splitlines()[0] if str(exc) else exc.__class__.__name__, 2)
-    try: refusal = _check_scope(repo, cfg, base_ref, base_sha, files, new, required)
-    except (RuntimeError, OSError) as exc: return _fail(str(exc).splitlines()[0] if str(exc) else exc.__class__.__name__, 2)
-    if refusal is not None: return _fail(refusal, 2)
+    # in_flight counts a dispatch only after spawn publishes the supervisor PID.
+    with state.admission_lock(repo):
+        if (live := len(state.in_flight(repo))) >= cfg.limits.max_parallel:
+            return _fail(f"max_parallel reached: {live}/{cfg.limits.max_parallel} runs in flight; wait for one to finish or raise [limits] max_parallel", 3)
+        base_ref = args.base if args.base is not None else (builder.branch if builder is not None else prior.branch if prior is not None else None)
+        try: base_sha = worktree._resolve_base(repo, cfg, base_ref)
+        except (RuntimeError, OSError) as exc: return _fail(str(exc).splitlines()[0] if str(exc) else exc.__class__.__name__, 2)
+        try: refusal = _check_scope(repo, cfg, base_ref, base_sha, files, new, required)
+        except (RuntimeError, OSError) as exc: return _fail(str(exc).splitlines()[0] if str(exc) else exc.__class__.__name__, 2)
+        if refusal is not None: return _fail(refusal, 2)
 
-    task_class = normalize_task_class(args.task_class or cfg.models.default_class or "medium")
-    prompt_tokens_est = max(1, len(prompt) // 4)
-    exclude = {prior.model} if (args.model is None and prior is not None and prior.model) else None
-    none_reason = f"no reviewer from a provider other than {builder_account}" if builder is not None else None
-    try: executor, model_id, account, effort, explore, basis, route_reason = _resolve_model(repo, cfg, args.model, args.effort, task_class, prompt_tokens_est, exclude=exclude, pool_exclude=pool_exclude, none_reason=none_reason)
-    except (KeyError, ConfigError, ValueError) as exc: return _fail(str(exc), 2)
+        task_class = normalize_task_class(args.task_class or cfg.models.default_class or "medium")
+        prompt_tokens_est = max(1, len(prompt) // 4)
+        exclude = {prior.model} if (args.model is None and prior is not None and prior.model) else None
+        none_reason = f"no reviewer from a provider other than {builder_account}" if builder is not None else None
+        try: executor, model_id, account, effort, explore, basis, route_reason = _resolve_model(repo, cfg, args.model, args.effort, task_class, prompt_tokens_est, exclude=exclude, pool_exclude=pool_exclude, none_reason=none_reason)
+        except (KeyError, ConfigError, ValueError) as exc: return _fail(str(exc), 2)
 
-    run_id = f"run-{time.strftime('%Y%m%d-%H%M%S')}-{uuid.uuid4().hex[:6]}"
-    try:
-        wt_path, base_sha = worktree.create(repo, cfg, run_id, external=True, base=base_sha)
-    except (RuntimeError, OSError, worktree.WorktreeExists, worktree.SetupFailed, worktree.BaseMismatch) as exc:
-        return _fail(str(exc).splitlines()[0] if str(exc) else exc.__class__.__name__, 2)
-    briefs_dir = state_dir(repo) / "briefs"; briefs_dir.mkdir(parents=True, exist_ok=True)
-    (brief_path := briefs_dir / f"{run_id}.md").write_text(prompt, encoding="utf-8")
-
-    now = time.time()
-    rec = RunRecord(
-        run_id=run_id, item_id=item_id or run_id, executor=executor, model=model_id, account=account,
-        cls=task_class, worktree=str(wt_path), branch=worktree.branch_for(run_id), base_sha=base_sha,
-        brief_path=str(brief_path), started=now, deadline=now + CLASS_DEADLINES.get(task_class, 2700),
-        state="starting", effort=effort, explore=explore, basis=basis, prompt_tokens_est=prompt_tokens_est,
-        attempt=(prior.attempt + 1) if prior is not None else 1,
-        prev_run=prior.run_id if prior is not None else None, prompt_sha=prompt_sha, role=role,
-        reviews=builder.run_id if builder is not None else None,
-        independent=(account != builder_account) if builder is not None else None,
-        lane=lane, reason=reason, host=socket.gethostname(), scope_files=files, new_files=new, resources=resources,
-    )
-    save_run(repo, rec)
-    try:
-        supervisor.spawn(repo, rec)
-    except (OSError, RuntimeError) as exc:
-        # No supervisor owns this run: drop its worktree, branch, record, log and brief so
-        # `ap status` never shows an orphaned `starting` run. A supervisor that did start (its pid was
-        # set before the failing write) is killed first, so nothing runs against the removed worktree.
-        if rec.supervisor_pid:
-            with suppress(OSError): supervisor._kill_group(supervisor._CHILDREN.pop(rec.supervisor_pid, None), rec.supervisor_pid)
-        with suppress(OSError, RuntimeError): worktree.remove(repo, wt_path, rec.branch)
-        if worktree._branch_exists(repo, rec.branch):
-            with suppress(OSError, RuntimeError): worktree._git(repo, "branch", "-D", rec.branch, check=False)
-        runs_dir = state_dir(repo) / "runs"
-        for leftover in (runs_dir / f"{run_id}.json", runs_dir / f"{run_id}.log", brief_path):
-            with suppress(OSError): leftover.unlink(missing_ok=True)
-        return _fail(str(exc).splitlines()[0] if str(exc) else exc.__class__.__name__, 2)
+        run_id = f"run-{time.strftime('%Y%m%d-%H%M%S')}-{uuid.uuid4().hex[:6]}"
+        brief_path = state_dir(repo, create=False) / "briefs" / f"{run_id}.md"
+        now = time.time()
+        rec = RunRecord(
+            run_id=run_id, item_id=item_id or run_id, executor=executor, model=model_id, account=account,
+            cls=task_class, branch=worktree.branch_for(run_id), base_sha=base_sha,
+            brief_path=str(brief_path), started=now, deadline=now + CLASS_DEADLINES.get(task_class, 2700),
+            state="starting", effort=effort, explore=explore, basis=basis, prompt_tokens_est=prompt_tokens_est,
+            attempt=(prior.attempt + 1) if prior is not None else 1,
+            prev_run=prior.run_id if prior is not None else None, prompt_sha=prompt_sha, role=role,
+            reviews=builder.run_id if builder is not None else None,
+            independent=(account != builder_account) if builder is not None else None,
+            lane=lane, reason=reason, host=socket.gethostname(), scope_files=files, new_files=new, resources=resources,
+        )
+        try:
+            wt_path, base_sha = worktree.create(repo, cfg, run_id, external=True, base=base_sha)
+        except (RuntimeError, OSError, worktree.WorktreeExists, worktree.SetupFailed, worktree.BaseMismatch) as exc:
+            return _fail(str(exc).splitlines()[0] if str(exc) else exc.__class__.__name__, 2)
+        try:
+            rec.worktree, rec.base_sha = str(wt_path), base_sha
+            brief_path.parent.mkdir(parents=True, exist_ok=True)
+            brief_path.write_text(prompt, encoding="utf-8")
+            save_run(repo, rec)
+            supervisor.spawn(repo, rec)
+        except BaseException as exc:
+            # No supervisor owns this run: drop its worktree, branch, record, log and brief so
+            # `ap status` never shows an orphaned `starting` run. A supervisor that did start (its pid was
+            # set before the failing write) is killed first, so nothing runs against the removed worktree.
+            child = supervisor._CHILDREN.pop(rec.supervisor_pid, None)
+            if child is not None and child.poll() is None:
+                with suppress(OSError): supervisor._kill_group(child, child.pid)
+            with suppress(OSError, RuntimeError): worktree.remove(repo, wt_path, rec.branch)
+            with suppress(OSError, RuntimeError):
+                if worktree._branch_exists(repo, rec.branch):
+                    worktree._git(repo, "branch", "-D", rec.branch, check=False)
+            runs_dir = brief_path.parent.parent / "runs"
+            for leftover in (runs_dir / f"{run_id}.json", runs_dir / f"{run_id}.log", brief_path):
+                with suppress(OSError): leftover.unlink(missing_ok=True)
+            if not isinstance(exc, (RuntimeError, OSError)):
+                raise
+            return _fail(str(exc).splitlines()[0] if str(exc) else exc.__class__.__name__, 2)
     payload = {"run_id": rec.run_id, "model": f"{rec.executor}/{rec.model}", "effort": rec.effort,
                "effort_source": "explicit" if args.effort is not None else "automatic",
                "task_class": rec.cls, "base": base_ref or cfg.trunk, "attempt": rec.attempt,

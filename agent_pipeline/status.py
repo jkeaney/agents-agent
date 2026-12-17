@@ -12,7 +12,7 @@ from .executors import EXECUTORS
 from .quota import QuotaBook
 from .state import (LIVENESS_STATES, LOCK_GRACE_SECONDS, LockHeld, OrchestratorLock, _lock_is_live,
                     append_log, fingerprint_matches, foreign_live, in_flight, is_foreign, list_runs,
-                    pending_record, pid_alive, save_run, state_dir)
+                    pending_record, resource_occupancy, pid_alive, save_run, state_dir)
 
 
 def _to_epoch(ts) -> float | None:
@@ -123,9 +123,7 @@ def status(repo, cfg: Config, now: float | None = None, driver: bool = False) ->
     pending = [_run_row(r, now) for r in pending_record(repo)]
     foreign = [{"run_id": r.run_id, "item_id": r.item_id, "host": r.host, "age_s": round(now - r.started, 1) if r.started else None}
                for r in foreign_live(repo)]
-    # A run holds its resource slots from grant to exit, i.e. while it is `running`.
-    occupancy = {name: {"used": sum(r.state == "running" and name in (r.resources or ()) for r in live), "limit": cap}
-                 for name, cap in sorted(cfg.limits.resources.items())}
+    occupancy = resource_occupancy(repo, cfg.limits.resources)
     out = {"in_flight": rows, "pending_record": pending, "wip": len(rows), "wip_cap": cfg.limits.max_parallel,
            "queued": sum(r.state == "queued" for r in live), "resources": occupancy,
            "foreign": foreign, "orphans": supervisor.find_orphans(repo, now), "quota": _quota_section(repo, cfg, now),
@@ -165,7 +163,7 @@ def format_compact(st: dict) -> str:
     q_parts = [f"{a}:{q['status']}({_account_headroom_label(q)})" for a, q in sorted(st["quota"].items())]
     pending_str = f" pending_record={len(st['pending_record'])}" if st.get("pending_record") else ""
     foreign_str = f" foreign={len(st['foreign'])}" if st.get("foreign") else ""
-    queued_str = f" queued={st['queued']}" if st.get("queued") else ""
+    queued_str = f" queued={st['queued']}" if st.get("queued") or st.get("resources") else ""
     res_str = (" resources=[" + ", ".join(f"{n}:{o['used']}/{o['limit']}" for n, o in st["resources"].items()) + "]") if st.get("resources") else ""
     runs_str = " runs=[" + ", ".join(_fmt_run(r) for r in st["in_flight"]) + "]" if st["in_flight"] else ""
     r = st.get("roles")

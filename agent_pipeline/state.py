@@ -294,6 +294,17 @@ class RunRecord:
     resources: list[str] = field(default_factory=list)
 
 
+@contextmanager
+def admission_lock(repo: Path):
+    """Serialize local dispatch through publication, including first use of the state dir."""
+    fd = os.open(git_common_dir(repo), os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX)
+        yield
+    finally:
+        os.close(fd)
+
+
 class ResourceSlots:
     """Slot leases for `[limits.resources]`: an exclusive `flock` on one of
     `<state_dir>/resources/<name>.slot.<k>.lock` (`0 <= k < cap`) per named resource.
@@ -301,8 +312,7 @@ class ResourceSlots:
     `try_acquire` never waits: it walks the names in sorted order and either takes one slot
     of every resource or releases what it took, so no lease ever holds one resource while
     waiting for another and two crossed multi-resource runs cannot deadlock. The kernel drops
-    a lease when its holder dies, even by SIGKILL, and the descriptors are not inherited by
-    child processes (PEP 446), so a dead supervisor can never leave a slot taken."""
+    a lease after the supervisor and the provider group leader close their copies."""
 
     def __init__(self, repo: Path, caps: dict[str, int], names, holder: str = ""):
         self.dir, self.caps, self.holder = state_dir(Path(repo)) / "resources", dict(caps), holder
@@ -328,10 +338,31 @@ class ResourceSlots:
         except BaseException: self.release(); raise
         return True
 
+    @property
+    def descriptors(self) -> tuple[int, ...]:
+        return tuple(self._fds)
+
     def release(self) -> None:
         while self._fds:
             with suppress(OSError): os.close(self._fds.pop())
         self.held = {}
+
+
+def resource_occupancy(repo: Path, caps: dict[str, int]) -> dict:
+    directory = state_dir(repo, create=False) / "resources"
+    occupancy = {}
+    for name, cap in sorted(caps.items()):
+        used = 0
+        for path in directory.glob(f"{name}.slot.*.lock"):
+            try:
+                with path.open("rb") as slot:
+                    fcntl.flock(slot, fcntl.LOCK_SH | fcntl.LOCK_NB)
+            except FileNotFoundError:
+                continue
+            except BlockingIOError:
+                used += 1
+        occupancy[name] = {"used": used, "limit": cap}
+    return occupancy
 
 
 def role_fields(rec: RunRecord) -> dict:

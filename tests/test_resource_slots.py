@@ -11,11 +11,13 @@ import sys
 import tempfile
 import threading
 import time
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from types import SimpleNamespace
 from unittest import mock
 
 from agent_pipeline import cli, state, status as status_mod, supervisor, worktree
+from agent_pipeline.commands import build
 from agent_pipeline.config import ConfigError, load_config
 from tests.helpers import MINIMAL_TOML, HermeticTestCase, copy_repo
 
@@ -191,6 +193,54 @@ class DispatchTests(ResourceBase):
         self.assertEqual(code, 0, err)
         self.assertEqual(state.load_run(self.repo, json.loads(out)["run_id"]).resources, [])
 
+    def test_concurrent_admission_counts_dispatch_in_progress(self):
+        (self.repo / ".agent-pipeline.toml").write_text(MINIMAL_TOML + "\n[limits]\nmax_parallel = 1\n")
+        entered, competing = threading.Event(), threading.Event()
+        create = worktree.create
+
+        def staged_create(*args, **kwargs):
+            if entered.is_set():
+                competing.set()
+            else:
+                entered.set()
+                self.assertTrue(competing.wait(5))
+            return create(*args, **kwargs)
+
+        def publish(repo, rec):
+            # Until spawn publishes the supervisor identity, in_flight cannot count it.
+            rec.supervisor_pid = os.getpid()
+            state.save_run(repo, rec)
+
+        def dispatch():
+            return cli.main(["--repo", str(self.repo), "run", "work", "--model", "qwen4-max"])
+
+        self.spawn.side_effect = publish
+        # Pause the first publisher until the competitor reaches creation (old path)
+        # or blocks on the admission lock (serialized path).
+        flock = fcntl.flock
+        def observe_lock(fd, op):
+            if entered.is_set() and op == fcntl.LOCK_EX:
+                competing.set()
+            return flock(fd, op)
+
+        with (mock.patch.object(worktree, "create", side_effect=staged_create),
+              mock.patch.object(fcntl, "flock", observe_lock),
+              contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO())):
+            with ThreadPoolExecutor(2) as pool:
+                first = pool.submit(dispatch)
+                self.assertTrue(entered.wait(5))
+                second = pool.submit(dispatch)
+                self.assertEqual(sorted([first.result(10), second.result(10)]), [0, 3])
+        self.assertEqual(len(state.list_runs(self.repo)), 1)
+
+    def test_admission_write_failure_cleans_up(self):
+        with mock.patch.object(build, "save_run", side_effect=OSError("record write failed")):
+            code, _, err = self.dispatch()
+        self.assertEqual(code, 2, err)
+        self.assertFalse(list(self.worktree_root.rglob(".git")))
+        self.assertFalse(list((state.state_dir(self.repo) / "briefs").glob("*.md")))
+        self.assertEqual(self.dispatch()[0], 0)
+
     def test_max_parallel_refused_with_exit_3(self):
         (self.repo / ".agent-pipeline.toml").write_text(MINIMAL_TOML + "\n[limits]\nmax_parallel = 2\n")
         _live_record(self.repo, "run-live-a")
@@ -266,6 +316,46 @@ class QueueBudgetTests(ResourceBase):
         super().setUp()
         self._signals = {s: signal.getsignal(s) for s in (signal.SIGHUP, signal.SIGTERM, signal.SIGINT)}
         self.addCleanup(lambda: [signal.signal(s, h) for s, h in self._signals.items()])
+
+    def staged_run(self, run_id):
+        cfg = load_config(self.repo)
+        wt, base = worktree.create(self.repo, cfg, run_id, external=True)
+        brief = state.state_dir(self.repo) / "brief.md"
+        brief.write_text("work")
+        rec = state.RunRecord(run_id=run_id, item_id=run_id, executor="qwen", model="qwen4-max",
+                              cls="small", worktree=str(wt), branch=worktree.branch_for(run_id), base_sha=base,
+                              brief_path=str(brief), started=1000, deadline=1100, supervisor_pid=os.getpid(),
+                              resources=["build"])
+        state.save_run(self.repo, rec)
+        self.now = 1000
+        self.log = self.state_home / "launch.log"
+        env = mock.patch.dict(os.environ, {"AP_EXECUTOR_QWEN": str(_worker_script(self.state_home / "w")),
+                                          "RES_LOG": str(self.log), "RES_HOLD": "0"})
+        env.start()
+        self.addCleanup(env.stop)
+        return supervisor._Run(self.repo, run_id, SimpleNamespace(now=lambda: self.now, sleep=time.sleep))
+
+    def test_stop_after_grant_before_launch(self):
+        run = self.staged_run("run-stop-at-grant")
+        def stop(*args, **kwargs):
+            rec = state.load_run(self.repo, run.run_id)
+            self.assertEqual(rec.state, "queued")
+            self.assertTrue(supervisor.verify_group_owner(rec.pgid, rec.pgid_fingerprint)[0])
+            supervisor.procs.kill_group(rec.pgid)
+        with mock.patch.object(run, "_snapshot", side_effect=stop):
+            run.run()
+        self.assertFalse(self.log.exists())
+        self.assertNotIn("start", [e["event"] for e in _ledger(self.repo, run.run_id)])
+        self.assertEqual(state.load_run(self.repo, run.run_id).stop_reason, "cancelled_queued")
+
+    def test_slow_launch_preparation_preserves_budget(self):
+        run = self.staged_run("run-slow-prepare")
+        def snapshot(*args, **kwargs):
+            self.now = 9999
+        with mock.patch.object(run, "_snapshot", side_effect=snapshot):
+            run.run()
+        rec = state.load_run(self.repo, run.run_id)
+        self.assertEqual((rec.started, rec.deadline, rec.outcome), (9999, 10099, "ok"))
 
     def test_queue_wait_resets_started_deadline_and_runaway(self):
         cfg, run_id = load_config(self.repo), "run-budget"
@@ -352,6 +442,37 @@ class QueueEndToEndTests(ResourceBase):
         done = self._serial(("--resource", "audio", "--resource", "build"), ("--resource", "build,audio"))
         self.assertEqual([r.resources for r in done], [["audio", "build"], ["audio", "build"]])
 
+    def test_lease_survives_supervisor_sigkill(self):
+        release = self.state_home / "release"
+        worker = self.state_home / "gated-worker"
+        worker.write_text(f"#!{sys.executable}\n" + f"""
+from pathlib import Path
+import time
+while not Path({str(release)!r}).exists():
+    time.sleep(0.01)
+""")
+        worker.chmod(0o755)
+        with mock.patch.dict(os.environ, {"AP_EXECUTOR_QWEN": str(worker)}):
+            code, out, err = self.dispatch("--resource", "build")
+        self.assertEqual(code, 0, err)
+        rec = self.await_state(json.loads(out)["run_id"], ("running",))
+        self.assertTrue(supervisor.verify_group_owner(rec.pgid, rec.pgid_fingerprint)[0])
+        proc = supervisor._CHILDREN.pop(rec.supervisor_pid)
+        try:
+            proc.kill()
+            proc.wait(timeout=5)
+            self.assertFalse(_slot_free(self.repo, "build"), "live provider lost its slot")
+            release.touch()
+            until = time.monotonic() + 5
+            while not _slot_free(self.repo, "build") and time.monotonic() < until:
+                time.sleep(0.01)
+            self.assertTrue(_slot_free(self.repo, "build"), "provider exit must free the slot")
+        finally:
+            release.touch()
+            if supervisor.verify_group_owner(rec.pgid, rec.pgid_fingerprint)[0]:
+                supervisor.procs.kill_group(rec.pgid)
+        self.assertTrue(_slot_free(self.repo, "build"))
+
     def test_stop_cancels_a_queued_run(self):
         with _hold(self.repo, "build"):
             code, out, err = self.dispatch("--resource", "build")
@@ -385,6 +506,7 @@ class StatusTests(ResourceBase):
         _live_record(self.repo, "run-a", resources=["build"])
         _live_record(self.repo, "run-b", run_state="queued", resources=["build"])
         _live_record(self.repo, "run-c")
+        self.enterContext(_hold(self.repo, "build"))
         code, out, err = self.cli("status", "--json")
         self.assertEqual(code, 0, err)
         st = json.loads(out)
@@ -398,6 +520,14 @@ class StatusTests(ResourceBase):
         self.assertEqual(code, 0, err)
         self.assertIn("queued=1", out)
         self.assertIn("resources=[build:1/1]", out)
+
+    def test_status_tracks_held_slot_without_running_record(self):
+        with _hold(self.repo, "build"):
+            st = status_mod.status(self.repo, load_config(self.repo))
+        self.assertEqual(st["resources"]["build"]["used"], 1)
+        _live_record(self.repo, "run-stale", resources=["build"])
+        st = status_mod.status(self.repo, load_config(self.repo))
+        self.assertEqual(st["resources"]["build"]["used"], 0)
 
     def test_status_lists_every_configured_resource(self):
         (self.repo / ".agent-pipeline.toml").write_text(RES_TOML)
