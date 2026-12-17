@@ -85,6 +85,9 @@ def fresh_tokens(usage_norm) -> int | None:
     return None if inp is None or outp is None else inp + outp + (_count(usage_norm.get("cache_write")) or 0)
 
 
+CEILING_BASIS = "fresh+0.1*cache_read"
+
+
 def ceiling_tokens(usage_norm) -> float | None:
     if (fresh := fresh_tokens(usage_norm)) is None: return None
     cr = _count(usage_norm.get("cache_read")) if isinstance(usage_norm, dict) else None

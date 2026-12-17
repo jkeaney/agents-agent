@@ -2,10 +2,10 @@
 id: AP-1021
 title: "Surface structured worker status, full report retrieval, evidence events, and ceiling basis in aa wait"
 name: "Separate worker status and full report"
-status: ready
+status: done
 class: standard
 depends: [AP-1020]
-files: [agent_pipeline/commands/wait.py, agent_pipeline/supervisor.py, agent_pipeline/scoring/tokens.py, tests/test_wait_status_and_events.py]
+files: [agent_pipeline/commands/wait.py, agent_pipeline/supervisor.py, agent_pipeline/scoring/tokens.py, tests/test_wait_status_and_events.py, tests/test_supervisor_fail.py]
 verify: "python3 -m unittest tests.test_wait_status_and_events"
 slot: none
 priority: P1

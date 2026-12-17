@@ -2,7 +2,7 @@
 id: AP-1023
 title: "Align model router with per-class reliability: package-fault immunity, tier pricing, provider tie-break, and reviewer class"
 name: "Fair per-class model routing rules"
-status: blocked
+status: ready
 class: heavy
 depends: [AP-1021, AP-1022]
 files: [agent_pipeline/selection/route.py, agent_pipeline/commands/build.py, agent_pipeline/commands/models.py, agent_pipeline/commands/wait.py, tests/test_route.py]

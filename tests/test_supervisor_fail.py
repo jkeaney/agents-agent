@@ -1516,7 +1516,8 @@ time.sleep(60)
         spawn = seen["status"]
         self.assertEqual(set(spawn), self.KEYS)
         self.assertEqual(spawn, {"schema": 1, "updated_at": self.T0, "elapsed_s": 0.0, "deadline_s": 900.0,
-                                 "ceiling": {"limit": 1000.0, "used": None, "fraction": None, "source": "fixed"},
+                                 "ceiling": {"limit": 1000.0, "used": None, "fraction": None, "source": "fixed",
+                                             "ceiling_used": None, "ceiling_basis": "fresh+0.1*cache_read"},
                                  "warning": False, "no_signal_s": 600, "silence": None})
         # Heartbeats rewrite the file from the fake clock while the worker runs.
         self.assertGreater(len(beats), 3)
@@ -1529,7 +1530,8 @@ time.sleep(60)
         self.assertEqual(final["updated_at"], self.T0 + 630)
         self.assertEqual(final["elapsed_s"], 630.0)
         self.assertEqual(final["deadline_s"], 270.0)
-        self.assertEqual(final["ceiling"], {"limit": 1000.0, "used": None, "fraction": None, "source": "fixed"})
+        self.assertEqual(final["ceiling"], {"limit": 1000.0, "used": None, "fraction": None, "source": "fixed",
+                                            "ceiling_used": None, "ceiling_basis": "fresh+0.1*cache_read"})
         self.assertFalse(final["warning"])
         # No temporary file is left behind beside status.json.
         self.assertEqual(sorted(p.name for p in (wt / ".ap-run").iterdir()), ["status.json"])
@@ -1546,7 +1548,8 @@ time.sleep(60)
         self.assertEqual(seen["status"]["ceiling"]["limit"], 1000.0)
         self.assertEqual(seen["status"]["ceiling"]["source"], "fixed")
         self.assertEqual(rec.stop_reason, "timeout")
-        self.assertEqual(final["ceiling"], {"limit": 1000.0, "used": 850.0, "fraction": 0.85, "source": "fixed"})
+        self.assertEqual(final["ceiling"], {"limit": 1000.0, "used": 850.0, "fraction": 0.85, "source": "fixed",
+                                            "ceiling_used": 850, "ceiling_basis": "fresh+0.1*cache_read"})
         self.assertTrue(final["warning"])
         self.assertTrue(any(n.startswith("ceiling_warning:") for n in rec.notes or ()), rec.notes)
         used_beats = [b for b in beats if b["ceiling"]["used"] is not None]
@@ -1557,8 +1560,10 @@ time.sleep(60)
     def test_disabled_ceiling_has_null_limit_and_no_warning(self):
         with mock.patch.object(supervisor, "run_ceiling", return_value=(None, "fixed")):
             rec, seen, _beats, final = self._drive("run-st-disabled", go_at=self.T0 + 3 * self.STEP, tokens=5000)
-        self.assertEqual(seen["status"]["ceiling"], {"limit": None, "used": None, "fraction": None, "source": "fixed"})
-        self.assertEqual(final["ceiling"], {"limit": None, "used": 5000.0, "fraction": None, "source": "fixed"})
+        self.assertEqual(seen["status"]["ceiling"], {"limit": None, "used": None, "fraction": None, "source": "fixed",
+                                                       "ceiling_used": None, "ceiling_basis": "fresh+0.1*cache_read"})
+        self.assertEqual(final["ceiling"], {"limit": None, "used": 5000.0, "fraction": None, "source": "fixed",
+                                            "ceiling_used": 5000, "ceiling_basis": "fresh+0.1*cache_read"})
         self.assertFalse(final["warning"])
         self.assertEqual(rec.stop_reason, "timeout")
 

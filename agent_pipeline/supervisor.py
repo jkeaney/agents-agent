@@ -14,7 +14,7 @@ from .executors import (_Acc, _RAW_LIMIT, _profile_model, build_env, check_argv_
                         profile_env, profile_key_missing, profile_signals, run_subprocess, spec_for,
                         stream_error_signal)
 from .quota import QuotaBook, append_own, parse_reset, window_from_text
-from .scoring.tokens import UNMEASURED, ceiling_tokens, normalise_usage, qwen_log_requests, qwen_log_stream_usage
+from .scoring.tokens import CEILING_BASIS, UNMEASURED, ceiling_tokens, normalise_usage, qwen_log_requests, qwen_log_stream_usage
 from .scoring.usage import overlap_count, window_share, window_snapshot
 from .selection.catalogue import load_catalogue
 from .state import (HEARTBEAT_FIELDS, LIVENESS_STATES, SUPERVISOR_FIELDS, ResourceSlots, RunRecord, append_log,
@@ -30,9 +30,10 @@ RUN_EVENTS_ENV, RUN_EVENTS_FILE = "AP_RUN_EVENTS", "events.jsonl"
 RUN_STATUS_ENV, RUN_STATUS_FILE = "AP_RUN_STATUS", "status.json"  # supervisor-owned limits view, rewritten atomically
 EVENTS_MAX_COUNT, EVENTS_MAX_BYTES = 50, 64 * 1024
 EVENT_SUMMARY_MAX_CHARS, EVENT_MAX_PATHS = 200, 20
-EVENT_CATEGORIES = frozenset({"blocker", "scope", "note", "silence"})
+EVENT_CATEGORIES = frozenset({"blocker", "scope", "note", "silence", "evidence"})
+EVENT_COMMAND_MAX_CHARS = 500
 EVENT_REQUIRED_KEYS = frozenset({"category", "summary", "blocking"})
-EVENT_ALLOWED_KEYS = frozenset({"category", "summary", "blocking", "paths", "seconds"})
+EVENT_ALLOWED_KEYS = frozenset({"category", "summary", "blocking", "paths", "seconds", "command"})
 SILENCE_MAX_SECONDS = 86400  # one `silence` event per run moves only the no-usage runaway horizon
 _LINE_BREAKS = frozenset("\r\n\x0b\x0c\x1c\x1d\x1e\x85\u2028\u2029")
 _has_control = lambda text: any(ord(ch) < 0x20 or 0x7f <= ord(ch) <= 0x9f for ch in text)
@@ -316,6 +317,13 @@ def _parse_event_line(raw_line: bytes) -> tuple[dict, list[tuple[str, str]]] | N
         if cat != "silence" or blocking or type(seconds) is not int or not 1 <= seconds <= SILENCE_MAX_SECONDS:
             return None
         ev["seconds"] = seconds
+    if cat == "evidence" or "command" in obj:
+        command = obj.get("command")
+        if cat != "evidence" or blocking or not isinstance(command, str) or not command.strip() or len(command) > EVENT_COMMAND_MAX_CHARS:
+            return None
+        if _has_control(command) or any(ch in _LINE_BREAKS for ch in command):
+            return None
+        ev["command"] = command
     checks: list[tuple[str, str]] = []
     if "paths" in obj:
         paths = obj["paths"]
@@ -463,7 +471,8 @@ def run_status(*, now, started, deadline, ceiling, source, used, no_signal_s, si
     """The worker-readable limits view: supervisor clock, run record and `run_ceiling` only."""
     used = float(used) if used else None
     return {"schema": 1, "updated_at": now, "elapsed_s": max(0.0, now - started), "deadline_s": max(0.0, deadline - now),
-            "ceiling": {"limit": ceiling, "used": used, "fraction": used / ceiling if used and ceiling else None, "source": source},
+            "ceiling": {"limit": ceiling, "used": used, "fraction": used / ceiling if used and ceiling else None, "source": source,
+                        "ceiling_used": None if used is None else round(used), "ceiling_basis": CEILING_BASIS},
             "warning": bool(ceiling is not None and used and used >= 0.8 * ceiling),
             "no_signal_s": no_signal_s or None, "silence": silence_at}
 
@@ -765,7 +774,9 @@ class _Run:
         if ceiling is not None and total is not None and total > ceiling:
             stop = "ceiling_exceeded"; rec.stop_reason = "ceiling_exceeded"
             rec.notes = [*(rec.notes or []), f"ceiling_exceeded: {total:.0f} tokens passed {source} ceiling {ceiling:.0f}"]
-        if rec.usage_norm is not None: rec.usage_norm.update(ceiling=ceiling, ceiling_source=source)
+        if rec.usage_norm is not None:
+            rec.usage_norm.update(ceiling=ceiling, ceiling_source=source, ceiling_basis=CEILING_BASIS,
+                                  ceiling_used=None if total is None else round(total))
         if (status := getattr(self, "_status", None)) is not None: status(now, total)
         rec.outcome = "error" if sig.kind == "busy" else sig.kind
         if sig.kind not in ("quota", "auth") and stop in ("timeout", "runaway", "ceiling_exceeded", "cancelled"): rec.outcome = stop

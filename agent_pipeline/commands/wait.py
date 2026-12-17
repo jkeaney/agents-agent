@@ -1,7 +1,7 @@
 """`ap wait`: block until run(s) finish, snapshot diff_stat, and emit compact 1-line JSON."""
 from __future__ import annotations
 
-import argparse, json, math, time
+import argparse, json, math, os, re, tempfile, time
 from contextlib import suppress
 from pathlib import Path
 
@@ -12,6 +12,32 @@ from ..selection.catalogue import load_catalogue
 from .common import _fail
 
 REPORT_MAX_CHARS = 4000
+WORKER_STATUSES = frozenset({"done", "blocked", "stale_premise", "partial", "needs_source"})
+BLOCKED_STATUSES = frozenset({"blocked", "stale_premise", "needs_source"})
+_STATUS_LINE = re.compile(r"^[ \t>*_#-]*status\**[ \t]*:[ \t]*\**[ \t]*([a-z_]+)", re.I | re.M)
+
+
+def _worker_status(report: str | None, events: list[dict]) -> str | None:
+    """Last valid structured `STATUS:` line of the worker report, else `blocked` when an event blocks."""
+    found = [v for m in _STATUS_LINE.finditer(report or "") if (v := m.group(1).lower()) in WORKER_STATUSES]
+    if found: return found[-1]
+    return "blocked" if any(e.get("blocking") is True for e in events) else None
+
+
+def _write_report(repo: Path, rec: state.RunRecord, report: str) -> str | None:
+    """Atomically store the untruncated report next to the run record."""
+    try: dest = state.runs_dir(repo) / f"{rec.run_id}.report.txt"
+    except (OSError, ValueError): return None
+    tmp = None
+    try:
+        fd, tmp = tempfile.mkstemp(dir=dest.parent, prefix=f".{rec.run_id}.", suffix=".tmp")
+        with os.fdopen(fd, "wb") as f: f.write(report.encode("utf-8", "replace")); f.flush(); os.fsync(f.fileno())
+        os.replace(tmp, dest)
+        return str(dest)
+    except OSError:
+        if tmp:
+            with suppress(OSError): os.unlink(tmp)
+        return None
 
 
 def _timeout_seconds(value: str) -> float:
@@ -28,6 +54,7 @@ def register(sub) -> None:
     p.add_argument("--all", action="store_true", help="wait for all live runs to finish")
     p.add_argument("--poll", type=float, default=2.0, help="poll interval in seconds")
     p.add_argument("--timeout", metavar="S", type=_timeout_seconds, help="return exit 3 after S seconds")
+    p.add_argument("--full-report", action="store_true", help="return the untruncated report text")
     p.add_argument("--json", action="store_true", help="emit JSON (default)")
 
 
@@ -62,7 +89,7 @@ def _live_events(rec: state.RunRecord, repo: Path) -> dict:
     return _events_fields(events, rejected)
 
 
-def _finalize(repo: Path, rec: state.RunRecord, *, mark_reported: bool = False) -> dict:
+def _finalize(repo: Path, rec: state.RunRecord, *, mark_reported: bool = False, full_report: bool = False) -> dict:
     diff = {"files": 0, "insertions": 0, "deletions": 0, "paths": []}
     exclude = []
     with suppress(Exception): exclude = load_config(repo, allow_missing=True).gate_written
@@ -103,6 +130,10 @@ def _finalize(repo: Path, rec: state.RunRecord, *, mark_reported: bool = False) 
         "snapshot": rec.snapshot, **({"snapshot_absent": snapshot_absent} if snapshot_absent is not None else {}),
         **_events_fields(rec.events or [], rec.events_rejected or 0),
     }
+    payload["worker_status"] = _worker_status(rec.report, payload["events"])
+    if payload["worker_status"] in BLOCKED_STATUSES: payload["blocked"] = True
+    if scope := {*rec.scope_files, *rec.new_files}:
+        payload["out_of_scope_paths"] = [p for p in diff.get("paths", []) if p not in scope]
     dirs = {d for p in diff.get("paths", []) for d in Path(p).parents if d != Path(".")}
     tracked = set()
     if rec.base_sha and excluded:
@@ -111,8 +142,13 @@ def _finalize(repo: Path, rec: state.RunRecord, *, mark_reported: bool = False) 
     risky = [p for p in excluded if any(d in dirs for d in Path(p).parents if d != Path(".")) or p in tracked]
     risky.sort(key=lambda p: p not in tracked)
     if risky: payload["warning"] = "Excluded paths may contain source changes: " + ", ".join(p.replace("\n", "\\n").replace("\r", "\\r") for p in risky[:20])
-    if isinstance(rec.report, str) and (report := rec.report.strip()):
-        if len(report) > REPORT_MAX_CHARS:
+    if isinstance(rec.report, str) and (report := rec.report):
+        if path := _write_report(repo, rec, report): payload["report_path"] = path
+        if full_report:
+            payload["report"], payload["report_truncated"] = report, False
+        elif not (report := report.strip()):
+            pass
+        elif len(report) > REPORT_MAX_CHARS:
             payload["report"] = report[:REPORT_MAX_CHARS] + "\n...[truncated]"
             payload["report_truncated"] = True
         else:
@@ -150,7 +186,7 @@ def _timeout_payload(rec: state.RunRecord, repo: Path) -> dict:
     }
 
 
-def _wait_one(repo: Path, ident: str, poll: float, deadline: float | None) -> int:
+def _wait_one(repo: Path, ident: str, poll: float, deadline: float | None, full_report: bool = False) -> int:
     try: run_id = state.resolve_run(repo, ident).run_id
     except state.AmbiguousRun as exc: return _fail(str(exc), 2)
     except (OSError, ValueError, FileNotFoundError): run_id = ident
@@ -158,12 +194,12 @@ def _wait_one(repo: Path, ident: str, poll: float, deadline: float | None) -> in
         try: rec = state.load_run(repo, run_id)
         except (OSError, ValueError) as exc: return _fail(f"{run_id}: {exc}", 1)
         supervisor._reap(rec.supervisor_pid)
-        if rec.state not in state.LIVENESS_STATES: print(json.dumps(_finalize(repo, rec))); return 0
+        if rec.state not in state.LIVENESS_STATES: print(json.dumps(_finalize(repo, rec, full_report=full_report))); return 0
         if state.is_foreign(rec):
             print(json.dumps({"status": "foreign", "run_id": rec.run_id, "host": rec.host}), flush=True); return 3
         if not state.supervisor_alive(rec):
             settled = supervisor.settle_orphan(repo, run_id)
-            if settled.state not in state.LIVENESS_STATES: print(json.dumps(_finalize(repo, settled))); return 0
+            if settled.state not in state.LIVENESS_STATES: print(json.dumps(_finalize(repo, settled, full_report=full_report))); return 0
         if deadline is not None and (rem := deadline - time.monotonic()) <= 0:
             print(json.dumps(_timeout_payload(rec, repo)), flush=True); return 3
         time.sleep(max(0.0, min(poll, deadline - time.monotonic())) if deadline is not None else poll)
@@ -182,14 +218,14 @@ def _unreported_finished(repo: Path, ignore_failed: set[str] | None = None) -> l
                   key=lambda r: (r.ended or r.started, r.started, r.run_id))
 
 
-def _wait_pool(repo: Path, *, wait_all: bool, poll: float, deadline: float | None) -> int:
+def _wait_pool(repo: Path, *, wait_all: bool, poll: float, deadline: float | None, full_report: bool = False) -> int:
     emitted = False
     pre_failed = {r.run_id for r in state.list_runs(repo) if r.state == "failed"}
     while True:
         supervisor.sweep_orphans(repo)
         if finished := _unreported_finished(repo, ignore_failed=pre_failed):
             for rec in (finished if wait_all else finished[:1]):
-                print(json.dumps(_finalize(repo, rec, mark_reported=True)), flush=True); emitted = True
+                print(json.dumps(_finalize(repo, rec, mark_reported=True, full_report=full_report)), flush=True); emitted = True
             if not wait_all: return 0
         active = [r for r in state.list_runs(repo) if r.state in state.LIVENESS_STATES and not state.is_foreign(r)]
         if not active and not _unreported_finished(repo, ignore_failed=pre_failed):
@@ -216,4 +252,5 @@ def run(args) -> int:
     if (args.next or args.all) and args.run_id is not None: return _fail("--next/--all cannot be combined with a run_id", 2)
     if not (args.next or args.all or args.run_id is not None): return _fail("provide a run_id, --next, or --all", 2)
     repo, deadline = Path(args.repo), (None if args.timeout is None else time.monotonic() + args.timeout)
-    return _wait_one(repo, args.run_id, args.poll, deadline) if args.run_id is not None else _wait_pool(repo, wait_all=args.all, poll=args.poll, deadline=deadline)
+    full = bool(getattr(args, "full_report", False))
+    return _wait_one(repo, args.run_id, args.poll, deadline, full) if args.run_id is not None else _wait_pool(repo, wait_all=args.all, poll=args.poll, deadline=deadline, full_report=full)
