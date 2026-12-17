@@ -6,7 +6,7 @@ from http.client import HTTPException
 from pathlib import Path
 from urllib.parse import urlsplit
 
-from .. import __version__, init, models_check, status, worktree
+from .. import __version__, executors, init, models_check, status, worktree
 from .._resources import resource_dir
 from ..config import CONFIG_FILENAME, Config, ConfigError, ProfileCfg, load_config
 from ..executors import PROVIDERS, _binary, build_env, program_of, run_subprocess, spec_for
@@ -229,7 +229,8 @@ def check_providers(cfg: Config) -> list[dict]:
 
 
 def _cli_installed(program: str) -> bool:
-    return shutil.which(_binary(program)) is not None
+    executors._INSTALLED.clear()
+    return executors.program_installed(program)
 
 
 def provider_table(cfg: Config, has_config: bool, quick: bool) -> list[dict]:

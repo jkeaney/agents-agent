@@ -2,7 +2,7 @@
 id: AP-1031
 title: "Route doctor binary check through executors.program_installed so hermetic CI runners without provider CLIs pass"
 name: "Fix doctor binary check on bare CI"
-status: ready
+status: done
 class: light
 depends: [AP-1025]
 files: [agent_pipeline/commands/doctor.py, tests/test_cli_and_doctor.py]

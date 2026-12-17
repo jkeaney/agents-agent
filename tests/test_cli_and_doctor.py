@@ -8,9 +8,10 @@ import time
 from pathlib import Path
 from unittest import mock
 
-from agent_pipeline import cli, state
+from agent_pipeline import cli, executors, state
 from tests.helpers import HermeticTestCase, copy_repo
 
+_REAL_PROGRAM_INSTALLED = executors.program_installed
 FAKE_EXEC = Path(__file__).resolve().parent / "fakes" / "fake_executor.py"
 
 
@@ -32,13 +33,25 @@ class CliAndDoctorTests(HermeticTestCase):
         return code, out.getvalue(), err.getvalue()
 
     def _doctor_without(self, missing):
-        import shutil
-        real = shutil.which
-        with mock.patch("shutil.which", side_effect=lambda n, *a, **k: None if n in missing else real(n, *a, **k)), \
+        with mock.patch.object(executors, "program_installed", side_effect=lambda name: name not in missing), \
                 mock.patch.dict(os.environ, {"HOME": str(self.repo)}):
             code, out, err = self._run_cli("doctor", "--quick", "--json")
         self.assertEqual(code, 0, err)
         return json.loads(out)
+
+    def test_quick_doctor_real_program_installed_detects_missing_binaries_on_bare_path(self):
+        import shutil
+        bindir = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, bindir, True)
+        (bindir / "git").symlink_to(shutil.which("git"))  # doctor needs git; no provider CLIs on PATH
+        with mock.patch.object(executors, "program_installed", _REAL_PROGRAM_INSTALLED), \
+                mock.patch.dict(os.environ, {"PATH": str(bindir), "HOME": str(self.repo)}):
+            code, out, err = self._run_cli("doctor", "--quick", "--json")
+        doc = json.loads(out)
+        rows = {p["executor"]: p for p in doc["providers"]}
+        self.assertFalse(doc["ok"])
+        self.assertEqual((rows["qwen"]["installed"], rows["qwen"]["ok"]), (False, False))
+        self.assertEqual((rows["codex"]["installed"], rows["codex"]["enabled"], rows["codex"]["ok"]), (False, False, True))
 
     def test_quick_doctor_fails_when_enabled_executor_binary_missing(self):
         doc = self._doctor_without({"qwen"})
