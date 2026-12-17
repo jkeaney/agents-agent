@@ -31,17 +31,17 @@ You describe a task and Claude (the orchestrator) writes a prompt for it. `aa ru
 
 > **Breaking change:** the command `ap` is now `aa`. `ap` is not kept as an alias since v2.0.0, so scripts, docs and agent prompts that call `ap` must change. Config and state stay compatible; see [migration](docs/install-and-update.md#migrating-from-ap).
 
-Current release: `v2.1.0` (the pinned install works once the `v2.1.0` tag is pushed to `origin`; `v2.0.1` is the previous tag). Install from Git as below. The PyPI name `agents-agent` is intended only and is not published, so do not `pip install agents-agent`.
+Current release: `v2.1.1` (the pinned `@v2.1.1` install works once the `v2.1.1` tag is pushed to `origin`; `v2.1.0` is the previous tag). Install from Git as below. The PyPI name `agents-agent` is intended only and is not published, so do not `pip install agents-agent`.
 
 ```sh
-pipx install git+https://github.com/jkeaney/agents-agent.git@v2.1.0
+pipx install git+https://github.com/jkeaney/agents-agent.git@v2.1.1
 claude plugin marketplace add jkeaney/agents-agent
 claude plugin install agents-agent@agents-agent
 ```
 
 Then run `aa init` and `aa doctor` in your project, and `aa init --agents` to add the driver entry to `AGENTS.md`. Updating, rolling back, dev containers and migrating from `ap` are in [docs/install-and-update.md](docs/install-and-update.md).
 
-## Version 2.1.0
+## Version 2.1.1
 
 See [CHANGELOG.md](CHANGELOG.md) for what changed and what was and was not measured. The release runbook is [docs/release-process.md](docs/release-process.md).
 

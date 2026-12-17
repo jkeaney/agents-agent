@@ -3,7 +3,7 @@
   "image": "mcr.microsoft.com/devcontainers/base:ubuntu",
   "workspaceMount": "source=${localWorkspaceFolder}/..,target=/workspaces/PROJECT,type=bind",
   "workspaceFolder": "/workspaces/PROJECT/main",
-  "postCreateCommand": "sudo mkdir -p /home/vscode/.claude /home/vscode/.codex /home/vscode/.qwen /home/vscode/.gemini /home/vscode/.local/state/agent-pipeline /home/vscode/.config/agent-pipeline && sudo chown -R vscode:vscode /home/vscode/.local /home/vscode/.config /home/vscode/.claude /home/vscode/.codex /home/vscode/.qwen /home/vscode/.gemini /home/vscode/.local/state/agent-pipeline /home/vscode/.config/agent-pipeline && pipx install git+https://github.com/jkeaney/agents-agent.git@v2.1.0 && npm install -g @openai/codex @qwen-code/qwen-code && curl -fsSL https://antigravity.google/cli/install.sh | bash && echo '[ -f \"$AP_CONFIG_HOME/keys.env\" ] && set -a && . \"$AP_CONFIG_HOME/keys.env\" && set +a' | tee -a ~/.bashrc ~/.zshenv >/dev/null",
+  "postCreateCommand": "sudo mkdir -p /home/vscode/.claude /home/vscode/.codex /home/vscode/.qwen /home/vscode/.gemini /home/vscode/.local/state/agent-pipeline /home/vscode/.config/agent-pipeline && sudo chown -R vscode:vscode /home/vscode/.local /home/vscode/.config /home/vscode/.claude /home/vscode/.codex /home/vscode/.qwen /home/vscode/.gemini /home/vscode/.local/state/agent-pipeline /home/vscode/.config/agent-pipeline && pipx install git+https://github.com/jkeaney/agents-agent.git@v2.1.1 && npm install -g @openai/codex @qwen-code/qwen-code && curl -fsSL https://antigravity.google/cli/install.sh | bash && echo '[ -f \"$AP_CONFIG_HOME/keys.env\" ] && set -a && . \"$AP_CONFIG_HOME/keys.env\" && set +a' | tee -a ~/.bashrc ~/.zshenv >/dev/null",
   "customizations": {
     "vscode": {
       "extensions": [

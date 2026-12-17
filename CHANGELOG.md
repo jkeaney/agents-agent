@@ -1,5 +1,14 @@
 # Changelog
 
+## [2.1.1]
+
+Patch release: fixes a test assumption that failed on bare CI runners. No change to runs, routing, records, configuration or the command surface.
+
+- **Bare-`PATH` CI fix (`AP-1031`):** `aa doctor` binary checks now go through `executors.program_installed` (clearing its cache per check), so `HermeticTestCase` suites pass on bare CI runners such as GitHub Actions `ubuntu-latest`, where no provider CLIs are installed. An unpatched bare-`PATH` regression test verifies real missing-CLI detection.
+- **Pins moved:** the README, install guide, container template and container guide pin `@v2.1.1`. `v2.1.0` was tagged and pushed on GitHub, where its Actions run caught the bare-`PATH` test assumption; per the release process `v2.1.0` is never moved.
+- **Checked:** the local unittest gate (normal `PATH` and bare `PATH=/usr/bin:/bin`), the isolated wheel/install test, and the version and surface checks pass on the local `2.1.1` candidate.
+- **Not yet exercised (pending owner approval):** git tag `v2.1.1`, push to `origin`, a GitHub Actions run on `2.1.1`, a fresh remote `@v2.1.1` install, and PyPI upload. PyPI is not published.
+
 ## [2.1.0]
 
 Feature release: safer dispatch, resource-aware queueing, structured worker reports, and empirical model routing. This is a local candidate; it has not been tagged, pushed or published.

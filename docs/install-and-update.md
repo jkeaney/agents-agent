@@ -11,14 +11,14 @@ Install both. They share one version number, and `aa doctor` warns when they dif
 
 Requirements: Python 3.11 or newer, `git`, macOS or Linux, and at least one provider CLI (see [providers](../references/providers.md)).
 
-> **Status.** `v2.1.0` is the current release; the pinned `@v2.1.0` install works once the `v2.1.0` tag is pushed to `origin` (`v2.0.1` is the previous tag). The PyPI name `agents-agent` is intended only and is not published: install from Git, not `pip install agents-agent`.
+> **Status.** `v2.1.1` is the current release; the pinned `@v2.1.1` install works once the `v2.1.1` tag is pushed to `origin` (`v2.1.0` is the previous published tag and is never moved). The PyPI name `agents-agent` is intended only and is not published: install from Git, not `pip install agents-agent`.
 >
 > **Breaking change.** The command is renamed from `ap` to `aa`, with no `ap` alias promised. Update every script, hook, doc and agent prompt that calls `ap`.
 
 ## Install
 
 ```sh
-pipx install git+https://github.com/jkeaney/agents-agent.git@v2.1.0
+pipx install git+https://github.com/jkeaney/agents-agent.git@v2.1.1
 claude plugin marketplace add jkeaney/agents-agent
 claude plugin install agents-agent@agents-agent
 ```
@@ -29,15 +29,15 @@ Claude Code discovers newly installed or updated plugin skills only after you st
 
 ### Latest or pinned
 
-- **Pinned (recommended):** `@v2.1.0` stays on a named release. A plain Git URL has no "newest tag" shortcut, so you name the tag.
-- **Latest:** drop the `@v2.1.0` suffix to follow the default branch (`main`). It may be ahead of the last tag.
+- **Pinned (recommended):** `@v2.1.1` stays on a named release. A plain Git URL has no "newest tag" shortcut, so you name the tag.
+- **Latest:** drop the `@v2.1.1` suffix to follow the default branch (`main`). It may be ahead of the last tag.
 - **Updating the latest:** pip does not reinstall a Git package whose version number is unchanged. Use `pipx install --force git+https://github.com/jkeaney/agents-agent.git`, or with plain pip `pip install --force-reinstall --no-deps "git+https://github.com/jkeaney/agents-agent.git"`.
 - **The plugin** only updates when `.claude-plugin/plugin.json` carries a new version. `aa doctor` reports skills that changed without a version bump.
 
 Then, in each project you want to drive with `aa`:
 
 ```sh
-aa --version        # 2.1.0
+aa --version        # 2.1.1
 aa init             # writes a minimal .agent-pipeline.toml
 aa doctor           # checks the repo and your provider logins
 ```
@@ -80,7 +80,7 @@ Nothing further is required. Keep the old install for as long as you want; it is
 If you installed the command with `pipx`:
 
 ```sh
-pipx install --force git+https://github.com/jkeaney/agents-agent.git@v2.1.0
+pipx install --force git+https://github.com/jkeaney/agents-agent.git@v2.1.1
 ```
 
 (Use the newer tag when one exists.) If the command comes from an editable checkout, update the checkout instead: `git pull`, or `git checkout vX.Y.Z`.
@@ -108,9 +108,9 @@ Then install the plugin under the marketplace `name` in `~/aa-prev/.claude-plugi
 
 ## Dev containers
 
-A project container built from [the container template](../templates/devcontainer.json) installs the command itself with `pipx install git+https://github.com/jkeaney/agents-agent.git@v2.1.0` once that tag exists (see [the container recipe](../references/devcontainer.md)). No host clone is needed. The template caps each container at `--cpus=3` and `--memory=3g`.
+A project container built from [the container template](../templates/devcontainer.json) installs the command itself with `pipx install git+https://github.com/jkeaney/agents-agent.git@v2.1.1` once that tag exists (see [the container recipe](../references/devcontainer.md)). No host clone is needed. The template caps each container at `--cpus=3` and `--memory=3g`.
 
-- **The command** is reinstalled on each rebuild. Without a rebuild, run `pipx install --force git+https://github.com/jkeaney/agents-agent.git@v2.1.0` in the container.
+- **The command** is reinstalled on each rebuild. Without a rebuild, run `pipx install --force git+https://github.com/jkeaney/agents-agent.git@v2.1.1` in the container.
 - **The plugin** is registered once per Claude config volume, and every container sharing that volume sees it. Register the marketplace from GitHub (`claude plugin marketplace add jkeaney/agents-agent`), not from a folder that only exists in some containers. Migrating the plugin on a shared volume changes it for every container on that volume, so do it deliberately.
 - **The repository's own container** (`.devcontainer/`) mounts the workspace and runs `pip install -e .`, so its command is the working tree.
 

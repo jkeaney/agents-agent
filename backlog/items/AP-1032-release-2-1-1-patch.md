@@ -2,7 +2,7 @@
 id: AP-1032
 title: "Prepare 2.1.1 patch release: move pins to @v2.1.1, bump version surfaces, and pass bare-PATH double gate"
 name: "Prepare patch release for CI fix"
-status: ready
+status: done
 class: light
 depends: [AP-1031]
 files: [agent_pipeline/__init__.py, .claude-plugin/plugin.json, CHANGELOG.md, README.md, docs/install-and-update.md, references/devcontainer.md, templates/devcontainer.json, tests/test_install_entry.py]
