@@ -2,7 +2,7 @@
 id: AP-1038
 title: "Rework runs show the prior model, basis and cause, inherit a non-model pin, and flag picks on the driver's account"
 name: "Explain retry and driver-account routing"
-status: ready
+status: done
 class: standard
 depends: []
 files: [agent_pipeline/commands/build.py, agent_pipeline/selection/route.py, agent_pipeline/commands/doctor.py, tests/test_route.py, tests/test_retry_routing.py]

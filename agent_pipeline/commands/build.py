@@ -202,6 +202,7 @@ def run(args) -> int:
     else:
         pool_exclude = (set(cat := load_catalogue()) - roles.pool(cfg, cat, "worker")) if cfg.roles.workers is not None else None
     prior = _prior_rework(repo, item_id) if builder is None else None
+    prior_cause = _rework_cause(repo, prior) if prior is not None else None
     notes_inherited = False
     if args.notes is not None:
         notes, _, err = _read_text(args.notes)
@@ -231,11 +232,30 @@ def run(args) -> int:
 
         task_class = normalize_task_class(args.task_class or (builder.cls if builder else None) or cfg.models.default_class or "medium")
         prompt_tokens_est = max(1, len(prompt) // 4)
-        exclude = None
-        if args.model is None and prior and prior.model and _rework_cause(repo, prior) not in NON_MODEL_CAUSES:
-            exclude = {prior.model}
+        exclude, route_prefix, inherit_model, inherit_effort = None, "", None, None
+        if prior and prior.model:
+            if args.model == "auto":
+                if prior.basis in ("manual", "inherited"):
+                    route_prefix = f"prior pin {prior.model} released by --model auto; "
+            elif args.model is None:
+                if prior_cause not in NON_MODEL_CAUSES:
+                    exclude = {prior.model}
+                    route_prefix = f"excluded prior {prior.model} after model rework; "
+                elif prior.basis in ("manual", "inherited"):
+                    inherit_model, inherit_effort = prior.model, prior.effort
+                else:
+                    route_prefix = f"prior {prior.model} was routed; "
         none_reason = f"no reviewer from a provider other than {builder_account}" if builder is not None else None
-        try: executor, model_id, account, effort, explore, basis, route_reason = _resolve_model(repo, cfg, args.model, args.effort, task_class, prompt_tokens_est, exclude=exclude, pool_exclude=pool_exclude, none_reason=none_reason)
+        try:
+            if inherit_model is not None:
+                executor, model_id, account, effort, explore, basis, route_reason = _resolve_model(repo, cfg, inherit_model, args.effort or inherit_effort, task_class, prompt_tokens_est, pool_exclude=pool_exclude, none_reason=none_reason)
+                basis, route_reason = "inherited", f"kept prior pin {prior.model} after {prior_cause} rework"
+            else:
+                executor, model_id, account, effort, explore, basis, route_reason = _resolve_model(repo, cfg, None if args.model == "auto" else args.model, args.effort, task_class, prompt_tokens_est, exclude=exclude, pool_exclude=pool_exclude, none_reason=none_reason)
+                if exclude and (executor, model_id) == (prior.executor, prior.model):
+                    route_reason = f"prior {prior.model} after model rework; no alternative, reselected"
+                else:
+                    route_reason = route_prefix + (route_reason or "")
         except (KeyError, ConfigError, ValueError) as exc: return _fail(str(exc), 2)
 
         run_id = f"run-{time.strftime('%Y%m%d-%H%M%S')}-{uuid.uuid4().hex[:6]}"
@@ -287,6 +307,9 @@ def run(args) -> int:
         payload["resources"] = rec.resources
     if route_reason:
         payload["route_reason"] = route_reason
+    if prior is not None:
+        payload["prior"] = {"run_id": prior.run_id, "model": f"{prior.executor}/{prior.model}",
+                            "basis": prior.basis, "cause": prior_cause}
     if notes_inherited:
         payload["notes_inherited"] = True
     print(json.dumps(payload))

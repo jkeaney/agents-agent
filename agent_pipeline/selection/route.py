@@ -11,11 +11,11 @@ from statistics import median
 
 from .. import executors, state
 from ..commands.record import PACKAGE_CAUSES
-from ..config import DEFAULT_EXECUTORS, EXECUTOR_NAMES, PROFILE_PREFIX, ConfigError, normalize_task_class
+from ..config import DEFAULT_EXECUTORS, EXECUTOR_NAMES, PROFILE_PREFIX, ConfigError, QuotaCfg, normalize_task_class
 from ..executors import profile_key_missing
 from ..quota import MEASURED_FULL, QuotaBook, window_matches
 from ..scoring.log import ledger_runs, read_log, read_runs, wall_seconds
-from ..status import until
+from ..status import _fmt_age, until
 from ..telemetry import is_review_item
 from ..usage import is_finite_number
 from .catalogue import Model, canonical_runs, catalogue_row, load_catalogue
@@ -352,6 +352,7 @@ def recommend(repo: Path, cfg, task_class: str = "medium", prompt_tokens: int = 
         return book.status(account, now, groups=groups)
 
     quota_cfgs = getattr(cfg, "quota", None) or {}
+    orchestrator = getattr(getattr(cfg, "roles", None), "orchestrator", None)
 
     def reserved_usage(account: str, groups: tuple[str, ...] | None) -> float | None:
         q = quota_cfgs.get(account)
@@ -407,7 +408,22 @@ def recommend(repo: Path, cfg, task_class: str = "medium", prompt_tokens: int = 
             "reason": reason or ("demoted" if st and st["demoted"] else "eligible"),
         })
         if display_reason: candidates[-1]["display_reason"] = display_reason
+        if orchestrator and acct == orchestrator: candidates[-1]["orchestrator_account"] = True
         if not reason: eligible.append((m, eff, st))
+
+    def driver_account_note(rec: Recommendation) -> Recommendation:
+        if not orchestrator or not rec.model or accounts.get(rec.model) != orchestrator:
+            return rec
+        readings = book.utilization_status(orchestrator, now)
+        reserve_at = (quota_cfgs.get(orchestrator) or QuotaCfg()).reserve_at
+        if readings:
+            top = max(readings.values(), key=lambda d: (d["value"], d["ts"]))
+            usage = (f"{top['value']:.0%} used, reserve at {reserve_at:.0%}, "
+                     f"sampled {_fmt_age(now - top['ts'])} ago")
+        else:
+            usage = f"usage unavailable, reserve at {reserve_at:.0%}"
+        rec.reason += f"; shares the orchestrator's quota ({usage})"
+        return rec
 
     if not eligible:
         blockers: dict[str, set[str]] = defaultdict(set)
@@ -455,8 +471,8 @@ def recommend(repo: Path, cfg, task_class: str = "medium", prompt_tokens: int = 
     if (retests := [x for x in pool if x[2] and x[2].get("retest")]):
         retests.sort(key=lambda x: (x[0].executor in busy_executors, x[0].key in near_models, _tier_rank(x[0]), _ref_price(x[0])))
         rm, reff, _ = retests[0]
-        return Recommendation(model=rm.key, effort=reff, exploratory=True, candidates=candidates,
-                              reason=f"retesting demoted model after {DEMOTION_COOLDOWN_RUNS}-run cooldown{reason_suffix}{near_suffix(rm.key)}")
+        return driver_account_note(Recommendation(model=rm.key, effort=reff, exploratory=True, candidates=candidates,
+                              reason=f"retesting demoted model after {DEMOTION_COOLDOWN_RUNS}-run cooldown{reason_suffix}{near_suffix(rm.key)}"))
     if (measured := [x for x in pool if x[2] and x[2]["trials"] >= MIN_TRIALS and x[2]["priced"] and x[2]["effective_cost_per_landed"] is not None]):
         measured.sort(key=lambda x: (x[0].key in near_models, x[2]["effective_cost_per_landed"],
                                      -x[2]["first_pass_rate"], x[0].executor in busy_executors, _tier_rank(x[0])))
@@ -466,17 +482,17 @@ def recommend(repo: Path, cfg, task_class: str = "medium", prompt_tokens: int = 
         if tclass == "small" and cheaper and exploration_slot:
             cheaper.sort(key=lambda x: (x[0].executor in busy_executors, x[0].key in near_models, _tier_rank(x[0]), (x[2]["trials"] if x[2] else 0)))
             em, eeff, est = cheaper[0]
-            return Recommendation(model=em.key, effort=eeff, exploratory=True, candidates=candidates,
-                                  reason=f"exploring cheaper unmeasured model ({est['trials'] if est else 0}/{MIN_TRIALS} trials in {tclass}){reason_suffix}{near_suffix(em.key)}")
+            return driver_account_note(Recommendation(model=em.key, effort=eeff, exploratory=True, candidates=candidates,
+                                  reason=f"exploring cheaper unmeasured model ({est['trials'] if est else 0}/{MIN_TRIALS} trials in {tclass}){reason_suffix}{near_suffix(em.key)}"))
         measured_executors = {x[0].executor for x in measured}
         untried = [x for x in pool if x[0].executor not in measured_executors and (x[2]["trials"] if x[2] else 0) < MIN_TRIALS]
         if tclass == "small" and untried and exploration_slot:
             untried.sort(key=lambda x: (x[0].executor in busy_executors, x[0].key in near_models, _tier_rank(x[0]), (x[2]["trials"] if x[2] else 0)))
             em, eeff, est = untried[0]
-            return Recommendation(model=em.key, effort=eeff, exploratory=True, candidates=candidates,
-                                  reason=f"exploring untried provider ({em.executor}, {est['trials'] if est else 0}/{MIN_TRIALS} trials in {tclass}){reason_suffix}{near_suffix(em.key)}")
-        return Recommendation(model=best_m.key, effort=best_eff, exploratory=False, candidates=candidates,
-                              reason=f"cheapest capable (${best_st['effective_cost_per_landed']:.4f}/landed, {best_st['first_pass_rate']:.0%} first-pass, n={best_st['trials']}){reason_suffix}{near_suffix(best_m.key)}")
+            return driver_account_note(Recommendation(model=em.key, effort=eeff, exploratory=True, candidates=candidates,
+                                  reason=f"exploring untried provider ({em.executor}, {est['trials'] if est else 0}/{MIN_TRIALS} trials in {tclass}){reason_suffix}{near_suffix(em.key)}"))
+        return driver_account_note(Recommendation(model=best_m.key, effort=best_eff, exploratory=False, candidates=candidates,
+                              reason=f"cheapest capable (${best_st['effective_cost_per_landed']:.4f}/landed, {best_st['first_pass_rate']:.0%} first-pass, n={best_st['trials']}){reason_suffix}{near_suffix(best_m.key)}"))
 
     pool.sort(key=lambda x: (
         (x[0].executor in busy_executors, x[0].key in near_models, (x[2]["trials"] if x[2] else 0), _tier_rank(x[0]))
@@ -485,5 +501,5 @@ def recommend(repo: Path, cfg, task_class: str = "medium", prompt_tokens: int = 
     ))
     pm, peff, pst = pool[0]
     tr = pst["trials"] if pst else 0
-    return Recommendation(model=pm.key, effort=peff, exploratory=tr < MIN_TRIALS, candidates=candidates,
-                          reason=f"cheapest eligible unmeasured model (${_ref_price(pm):.2f}/1M ref, {tr}/{MIN_TRIALS} trials){reason_suffix}{near_suffix(pm.key)}")
+    return driver_account_note(Recommendation(model=pm.key, effort=peff, exploratory=tr < MIN_TRIALS, candidates=candidates,
+                          reason=f"cheapest eligible unmeasured model (${_ref_price(pm):.2f}/1M ref, {tr}/{MIN_TRIALS} trials){reason_suffix}{near_suffix(pm.key)}"))

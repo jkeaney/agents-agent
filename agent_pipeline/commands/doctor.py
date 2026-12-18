@@ -381,6 +381,10 @@ def run(args) -> int:
     findings += [status.Finding(f"{p['executor']} CLI is not installed: {p['action']}") for p in providers if p["enabled"] and not p["installed"] and not p["ok"]]
     roles = status.roles_section(cfg, down={p["executor"] for p in providers if not p["ok"]})
     findings += [status.Finding(f"no reviewer from another provider for {a}", "warn") for a in roles["review_gaps"]]
+    if cfg.roles.orchestrator and cfg.roles.orchestrator in roles["workers"]:
+        findings.append(status.Finding(
+            f"orchestrator account {cfg.roles.orchestrator} also builds until reserve_at; "
+            "list [roles] workers to keep builds off it", "info"))
     payload = {**_build_payload(repo, cfg, has_config, findings, providers, quota_summary, drift_note, container), "roles": roles}
     if args.json: print(json.dumps(payload)); return 0
     gate_label = payload["configured_gate"] or payload["detected_gate"] or "none"

@@ -850,6 +850,52 @@ class RouteTests(HermeticTestCase):
         digest = hashlib.sha256(json.dumps(rec.to_dict(), sort_keys=True).encode()).hexdigest()
         self.assertEqual(digest, "1ab6b93361d7d3160bb944095c63f3fcbee54546674d6bbaa3f95e1768585b33")
 
+    def test_recommend_flags_orchestrator_account_and_appends_quota_suffix(self):
+        self._write_cfg('[accounts]\nenabled = ["claude"]\n[roles]\norchestrator = "claude"\n')
+        cfg = load_config(self.repo)
+        now = 1_000_000.0
+        QuotaBook(self.repo, cfg.quota).record_utilization("claude", {"5h": 0.46}, now=now)
+        suffix = "; shares the orchestrator's quota (46% used, reserve at 80%, sampled 1m00s ago)"
+        with mock.patch("agent_pipeline.selection.route.time.time", return_value=now + 60):
+            rec = route.recommend(self.repo, cfg, task_class="medium")
+            data = json.loads(self._cli("models", "recommend", "--class", "medium", "--json"))
+        self.assertEqual(rec.model, "sonnet")
+        self.assertTrue(rec.reason.endswith(suffix), rec.reason)
+        self.assertTrue(next(c for c in rec.candidates if c["model"] == "sonnet")["orchestrator_account"])
+        self.assertTrue(data["reason"].endswith(suffix), data["reason"])
+
+    def test_recommend_driver_suffix_without_reading_says_usage_unavailable(self):
+        self._write_cfg('[accounts]\nenabled = ["claude"]\n[roles]\norchestrator = "claude"\n')
+        cfg = load_config(self.repo)
+        with mock.patch.object(route.QuotaBook, "refresh_usage"):
+            rec = route.recommend(self.repo, cfg, task_class="medium")
+        self.assertEqual(rec.model, "sonnet")
+        self.assertTrue(rec.reason.endswith("; shares the orchestrator's quota (usage unavailable, reserve at 80%)"),
+                        rec.reason)
+        self.assertNotIn("0% used", rec.reason)
+        self.assertNotIn("sampled", rec.reason)
+
+    def test_recommend_driver_suffix_pairs_usage_with_its_own_reading(self):
+        self._write_cfg('[accounts]\nenabled = ["claude"]\n[roles]\norchestrator = "claude"\n')
+        cfg = load_config(self.repo)
+        now = 1_000_000.0
+        book = QuotaBook(self.repo, cfg.quota)
+        book.record_utilization("claude", {"5h": 0.71}, now=now - 600)
+        book.record_utilization("claude", {"weekly": 0.12}, now=now - 30)
+        suffix = "; shares the orchestrator's quota (71% used, reserve at 80%, sampled 10m00s ago)"
+        with mock.patch("agent_pipeline.selection.route.time.time", return_value=now), \
+                mock.patch.object(route.QuotaBook, "refresh_usage"):
+            rec = route.recommend(self.repo, cfg, task_class="medium")
+        self.assertEqual(rec.model, "sonnet")
+        self.assertTrue(rec.reason.endswith(suffix), rec.reason)
+
+    def test_recommend_without_orchestrator_has_no_driver_flag(self):
+        self._write_cfg('[accounts]\nenabled = ["claude"]\n')
+        cfg = load_config(self.repo)
+        rec = route.recommend(self.repo, cfg, task_class="medium")
+        self.assertNotIn("shares the orchestrator's quota", rec.reason)
+        self.assertFalse(any(c.get("orchestrator_account") for c in rec.candidates))
+
 
 # --- AP-951: demotion floor replay over the frozen AP-1.8 route fixture -------------------------
 _FIXTURE = Path(__file__).parent / "fixtures" / "ap18" / "routes.json"
