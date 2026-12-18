@@ -55,7 +55,7 @@ class FamilyFieldTests(_Base):
         self.assertTrue(cat)
         for key, m in cat.items():
             with self.subTest(key=key):
-                self.assertEqual(m.family, SHIPPED_FAMILY[m.executor])
+                self.assertEqual(m.family, ("anthropic" if key in {"agy-claude-opus", "agy-claude-sonnet"} else SHIPPED_FAMILY[m.executor]))
         self.assertEqual(cat["kimi-for-coding"].family, "moonshot")
         self.assertEqual(cat["opus"].family, "anthropic")
         self.assertEqual(cat["qwen4-max"].family, "alibaba")

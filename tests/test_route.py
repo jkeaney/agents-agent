@@ -118,6 +118,7 @@ class RouteTests(HermeticTestCase):
         now = 10_000.0
         book = QuotaBook(self.repo, cfg.quota)
         book.mark_hit("agy", now=now, reset_at=now + 3600, window="5h", group="gemini")
+        book.mark_hit("agy", now=now, reset_at=now + 3600, window="5h", group="3p")
         book.mark_hit("claude", now=now, reset_at=None, busy=True)
 
         with mock.patch("agent_pipeline.selection.route.time.time", return_value=now), \
@@ -420,7 +421,7 @@ class RouteTests(HermeticTestCase):
         self.assertTrue("coding" in purposes or "frontier" in purposes)
 
     def test_medium_reserves_plan_frontier_models_like_neon_for_large(self):
-        self._write_cfg('[accounts]\nenabled = ["claude", "agy"]\n')
+        self._write_cfg('[accounts]\nenabled = ["claude", "agy"]\n[models]\ndisabled = ["agy-claude-opus", "agy-claude-sonnet"]\n')
         cfg = load_config(self.repo)
         # On medium, everyday coding (sonnet) is preferred over plan frontier (gemini-4-neon, opus),
         # even if claude is busy or on untried-provider exploration.
@@ -846,9 +847,9 @@ class RouteTests(HermeticTestCase):
         with mock.patch.object(route.QuotaBook, "refresh_usage"):
             rec = route.recommend(self.repo, cfg, task_class="small")
         self.assertEqual((rec.model, rec.effort, rec.exploratory), ("haiku", "medium", False))
-        # Digest of the full Recommendation (all candidates) captured before AP-950.
+        # Digest of the full Recommendation (all candidates), including agy Claude routes.
         digest = hashlib.sha256(json.dumps(rec.to_dict(), sort_keys=True).encode()).hexdigest()
-        self.assertEqual(digest, "1ab6b93361d7d3160bb944095c63f3fcbee54546674d6bbaa3f95e1768585b33")
+        self.assertEqual(digest, "6970748bbefa2a53da905ffbdb24342e6987a5323bbedd52c9ce29dacfe621c2")
 
     def test_recommend_flags_orchestrator_account_and_appends_quota_suffix(self):
         self._write_cfg('[accounts]\nenabled = ["claude"]\n[roles]\norchestrator = "claude"\n')

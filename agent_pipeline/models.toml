@@ -129,6 +129,32 @@ price_source = "models.dev"
 price_fetched = "2026-11-21"
 tags = { purpose = ["fast", "cheap"] }
 
+[models."agy-claude-opus"]
+executor = "agy"
+model_id = "claude-opus-5-5-high"
+account = "agy"
+usage_groups = ["3p"]
+family = "anthropic"
+efforts = ["low", "medium", "high"]
+default_effort = "high"
+# Conservative planning value; context window is unmeasured.
+context_k = 200
+cost = "plan"
+tags = { purpose = ["frontier", "coding"] }
+
+[models."agy-claude-sonnet"]
+executor = "agy"
+model_id = "claude-sonnet-5-5-high"
+account = "agy"
+usage_groups = ["3p"]
+family = "anthropic"
+efforts = ["low", "medium", "high"]
+default_effort = "high"
+# Conservative planning value; context window is unmeasured.
+context_k = 200
+cost = "plan"
+tags = { purpose = ["coding"] }
+
 # Claude effort defaults follow https://code.claude.com/docs/en/model-config.
 # The CLI accepts the five levels and can fall back on older models.
 # Anthropic's most capable model. OPT-IN: bills usage credits, never a routing candidate unless the project allows it

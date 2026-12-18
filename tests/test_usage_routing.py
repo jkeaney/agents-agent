@@ -201,7 +201,7 @@ class UsageRoutingTests(HermeticTestCase):
 
     def test_measured_medium_keeps_winner_with_untried_providers(self):
         self._write_cfg('[accounts]\nenabled = ["claude", "qwen", "agy"]\n'
-                        '[models]\ndisabled = ["sonnet", "qwen3.8-max"]\n')
+                        '[models]\ndisabled = ["sonnet", "qwen3.8-max", "agy-claude-opus", "agy-claude-sonnet"]\n')
         for i in range(4):
             self._log_attempt(f"o{i}", model="opus", cls="medium")
         rec = self.recommend_full_at(1000.0, task_class="medium")

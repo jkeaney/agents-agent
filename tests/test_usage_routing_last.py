@@ -116,7 +116,7 @@ class UsageRoutingLastTests(HermeticTestCase):
     def test_no_route_explains_accounts_on_one_line(self):
         self.configure('[quota.qwen]\nreserve_for_orchestrator = true\n'
                        '[models]\ndisabled = ["gemini-4-argon", "gemini-4-carbon", "gemini-4-neon", '
-                       '"gemini-4-hydrogen", "gemini-3.8-flash"]\n')
+                       '"gemini-4-hydrogen", "gemini-3.8-flash", "agy-claude-opus", "agy-claude-sonnet"]\n')
         self.reader('claude', 1.0)
         self.reader('qwen', 0.9, 'weekly')
         self.book.record_utilization('agy', {'5h': 0.9}, self.now)

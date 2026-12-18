@@ -133,6 +133,7 @@ def _models_list(args) -> int:
         landed = sum(1 for r in hist if r.get("landed"))
         rows_out.append({
             "key": key, "provider": market["provider"], "model_id": market["model_id"],
+            "pool": ",".join(m.usage_groups) or m.account, "family": m.family,
             "enabled": is_enabled, "offered": market["offered"], "plan": plan,
             "price": price, "context": market["context"], "efforts": market["efforts"],
             "runs": len(hist), "landed": landed, "unpriced": not bool(price), "unmeasured": len(hist) == 0,
@@ -143,7 +144,7 @@ def _models_list(args) -> int:
         print(json.dumps({"models": rows_out}))
         return 0
 
-    header = ["key", "provider", "plan", "in/out $/M", "context", "efforts", "runs", "landed"]
+    header = ["key", "provider", "pool", "family", "plan", "in/out $/M", "context", "efforts", "runs", "landed"]
     body = []
     for r in rows_out:
         p = r["plan"]
@@ -152,7 +153,7 @@ def _models_list(args) -> int:
         pr = r["price"]
         pr_s = "unpriced" if r["unpriced"] else f"{pr.get('input', '-')}/{pr.get('output', '-')}"
         body.append([
-            r["key"], r["provider"], plan_s, pr_s, f"{r['context']:,}",
+            r["key"], r["provider"], r["pool"], r["family"], plan_s, pr_s, f"{r['context']:,}",
             ",".join(r["efforts"]) or "-", "0*" if r["unmeasured"] else str(r["runs"]), str(r["landed"]),
         ])
     widths = [max(len(line[c]) for line in [header, *body]) for c in range(len(header))]

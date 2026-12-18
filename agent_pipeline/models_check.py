@@ -13,7 +13,7 @@ from .usage import is_integer, is_number
 PROBE_TIMEOUT_S, DOCTOR_BUDGET_S, MODELS_DEV_TIMEOUT_S = 5.0, 10.0, 15.0
 AGY_PROBE_TIMEOUT_S = PROVIDERS["agy"].model_probe_timeout
 MODELS_DEV_URL, MODELS_DEV_LABEL = "https://models.dev/api.json", "models.dev (may lag)"
-AGY_SKIP_PREFIXES, AGY_SKIP_CONTAINS = ("claude-", "gpt-oss-"), ("orchestrator",)
+AGY_SKIP_PREFIXES, AGY_SKIP_CONTAINS = ("gpt-oss-",), ("orchestrator",)
 _EFFORT_LEVELS = ("minimal", "low", "medium", "high", "xhigh")
 _EFFORT = re.compile(r"-(?:" + "|".join(_EFFORT_LEVELS) + r")$")
 PROFILE_MODELS_DEV_PROVIDERS = {"claude-kimi": ("moonshotai", "moonshotai-cn", "kimi-for-coding")}
