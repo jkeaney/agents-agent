@@ -162,7 +162,7 @@ class EvidenceEventTests(_Base):
             json.dumps({"category": "note", "summary": "x", "blocking": False, "command": "ls"}).encode(),
         ]
         for raw in bad:
-            self.assertIsNone(supervisor._parse_event_line(raw), raw)
+            self.assertIsInstance(supervisor._parse_event_line(raw), str, raw)
         self.assertIsNotNone(supervisor._parse_event_line(self._line(command="x" * 500)))
 
     def test_evidence_flows_through_read_run_events_and_wait(self):
@@ -171,7 +171,7 @@ class EvidenceEventTests(_Base):
         self.addCleanup(worktree.remove, self.repo, wt, worktree.branch_for("run-evid"))
         (wt / ".ap-run").mkdir(exist_ok=True)
         (wt / ".ap-run" / "events.jsonl").write_bytes(self._line() + b"\n" + self._line(command="a\nb") + b"\n")
-        events, rejected = supervisor.read_run_events(wt, never_send=[])
+        events, rejected, reasons = supervisor.read_run_events(wt, never_send=[])
         self.assertEqual((len(events), rejected), (1, 1))
         self.assertEqual(events[0]["category"], "evidence")
         self._save("run-evid", worktree=str(wt), base_sha=base, events=events, events_rejected=rejected)
@@ -293,3 +293,27 @@ class ReportFidelityTests(_Base):
         self.assertIs(full["report_truncated"], False)
         self.assertEqual(full["report_path"], payload["report_path"])
         self.assertEqual(Path(full["report_path"]).read_bytes(), raw.encode("utf-8"))
+
+class AttentionCoverageTests(_Base):
+    def test_attention_and_order(self):
+        evidence = [{'category': 'evidence', 'summary': 'verified', 'blocking': False, 'command': 'check'}]
+        for status, expected in [('done', []), ('partial', ['no_evidence', 'worker_partial']),
+                                 ('blocked', ['worker_blocked']), ('stale_premise', ['worker_stale_premise']),
+                                 ('needs_source', ['worker_needs_source']), (None, ['no_status_line'])]:
+            with self.subTest(status=status):
+                rid = 'run-' + (status or 'missing')
+                self._save(rid, report='STATUS: ' + status if status else '', events=evidence if status == 'done' else [])
+                payload = self._cli('wait', rid)
+                self.assertEqual(list(payload)[:5], ['run_id', 'item_id', 'worker_status', 'attention', 'status'])
+                self.assertEqual(payload['attention'], expected)
+                self.assertEqual(payload['evidence_events'], int(status == 'done'))
+
+    def test_rejected_scope_and_snapshot_attention(self):
+        wt = self.repo / 'test-worktree'
+        wt.mkdir()
+        self._save('run-flags', report='STATUS: DONE', worktree=str(wt), scope_files=['allowed'],
+                   events_rejected=1, events_rejected_reasons=[{'line': 1, 'reason': 'bad_json'}])
+        with mock.patch.object(worktree, 'snapshot', side_effect=RuntimeError('failed')), \
+             mock.patch.object(worktree, 'diff_stat', return_value={'files': 1, 'insertions': 0, 'deletions': 0, 'paths': ['other']}):
+            payload = self._cli('wait', 'run-flags')
+        self.assertEqual(payload['attention'], ['events_rejected', 'no_evidence', 'out_of_scope', 'snapshot_failed'])

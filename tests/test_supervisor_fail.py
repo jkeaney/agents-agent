@@ -1030,7 +1030,7 @@ time.sleep(60)
             json.dumps(valid_a),  # non-consecutive repeat preserved
         ]) + "\n")
 
-        events, rejected = supervisor.read_run_events(wt, never_send=cfg.never_send)
+        events, rejected, _ = supervisor.read_run_events(wt, never_send=cfg.never_send)
         self.assertEqual(events, [valid_a, valid_b, valid_a])
         self.assertEqual(rejected, len(bad_lines))
         self.assertFalse(any(e.get("blocking") for e in events))
@@ -1039,7 +1039,7 @@ time.sleep(60)
         ev_file.write_text("\n".join(
             json.dumps({"category": "note", "summary": f"msg {i}", "blocking": False}) for i in range(55)
         ) + "\n")
-        events_50, rej_50 = supervisor.read_run_events(wt, never_send=cfg.never_send)
+        events_50, rej_50, _ = supervisor.read_run_events(wt, never_send=cfg.never_send)
         self.assertEqual(len(events_50), 50)
         self.assertEqual(rej_50, 5)
 
@@ -1048,7 +1048,7 @@ time.sleep(60)
         line_3k = json.dumps({"category": "scope", "summary": "big", "blocking": False, "paths": big_paths})
         ev_file.write_text("\n".join([line_3k] * 30) + "\n")  # ~90 KB
         self.assertGreater(ev_file.stat().st_size, 64 * 1024)
-        events_64k, rej_64k = supervisor.read_run_events(wt, never_send=cfg.never_send)
+        events_64k, rej_64k, _ = supervisor.read_run_events(wt, never_send=cfg.never_send)
         self.assertGreater(len(events_64k), 0)
         self.assertLess(len(events_64k), 30)
         self.assertGreaterEqual(rej_64k, 1)
@@ -1058,14 +1058,14 @@ time.sleep(60)
         outside.write_text(json.dumps(valid_a) + "\n")
         ev_file.unlink()
         ev_file.symlink_to(outside)
-        events_symf, rej_symf = supervisor.read_run_events(wt, never_send=cfg.never_send)
+        events_symf, rej_symf, _ = supervisor.read_run_events(wt, never_send=cfg.never_send)
         self.assertEqual(events_symf, [])
         self.assertGreaterEqual(rej_symf, 1)
 
         # FIFO rejected without hanging.
         ev_file.unlink()
         os.mkfifo(ev_file)
-        events_fifo, rej_fifo = supervisor.read_run_events(wt, never_send=cfg.never_send)
+        events_fifo, rej_fifo, _ = supervisor.read_run_events(wt, never_send=cfg.never_send)
         self.assertEqual(events_fifo, [])
         self.assertGreaterEqual(rej_fifo, 1)
 
@@ -1075,7 +1075,7 @@ time.sleep(60)
         (outside_dir / "events.jsonl").write_text(json.dumps(valid_a) + "\n")
         shutil.rmtree(wt / ".ap-run")
         (wt / ".ap-run").symlink_to(outside_dir)
-        events_symd, rej_symd = supervisor.read_run_events(wt, never_send=cfg.never_send)
+        events_symd, rej_symd, _ = supervisor.read_run_events(wt, never_send=cfg.never_send)
         self.assertEqual(events_symd, [])
         self.assertGreaterEqual(rej_symd, 1)
 
@@ -1247,7 +1247,7 @@ print(json.dumps({
             {"category": "blocker", "summary": "nul\x00", "blocking": True},
         ]
         ev_file.write_text("\n".join(json.dumps(e) for e in [ok, *bad]) + "\n")
-        events, rejected = supervisor.read_run_events(wt, never_send=cfg.never_send)
+        events, rejected, _ = supervisor.read_run_events(wt, never_send=cfg.never_send)
         self.assertEqual(events, [ok])
         self.assertEqual(rejected, len(bad))
 
@@ -1400,9 +1400,9 @@ time.sleep(60)
         wt = Path(rec.worktree)
         (wt / ".ap-run" / "events.jsonl").write_text(
             json.dumps(self._silence(1)) + "\n" + json.dumps(self._silence(86400, "later")) + "\n")
-        self.assertEqual(supervisor.read_run_events(wt, never_send=[".env"]), ([self._silence(1)], 1))
+        self.assertEqual(supervisor.read_run_events(wt, never_send=[".env"]), ([self._silence(1)], 1, [{"line": 2, "reason": "duplicate_silence"}]))
         (wt / ".ap-run" / "events.jsonl").write_text(json.dumps(self._silence(86400)) + "\n")
-        self.assertEqual(supervisor.read_run_events(wt, never_send=[".env"]), ([self._silence(86400)], 0))
+        self.assertEqual(supervisor.read_run_events(wt, never_send=[".env"]), ([self._silence(86400)], 0, []))
 
     def test_declaration_longer_than_deadline_is_capped_at_deadline(self):
         rec, stop_at = self._drive("run-sil-deadline", [self._silence(86400)])

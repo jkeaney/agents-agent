@@ -287,6 +287,9 @@ class RunRecord:
     prompt_sha: str | None = None
     events: list[dict] = field(default_factory=list)
     events_rejected: int = 0
+    events_rejected_reasons: list = field(default_factory=list)
+    # Counts cover all rejections; reasons stores only the first 20 lines.
+    events_rejected_counts: dict = field(default_factory=dict)
     role: str = "worker"; reviews: str | None = None; independent: bool | None = None
     lane: str | None = None; reason: str | None = None
     host: str | None = None
@@ -421,7 +424,7 @@ SUPERVISOR_FIELDS = (
     "state", "outcome", "ended", "exit_code", "stop_reason", "session_id", "usage", "usage_norm",
     "report", "snapshot", "diff_stat", "excluded", "notes", "windows_start", "windows_end", "window_share",
     "pid", "pgid", "pgid_fingerprint", "supervisor_pid", "supervisor_fingerprint",
-    "model_passed", "account", "events", "events_rejected",
+    "model_passed", "account", "events", "events_rejected", "events_rejected_reasons", "events_rejected_counts",
     *HEARTBEAT_FIELDS,
 )
 WAIT_FIELDS = ("snapshot", "diff_stat", "excluded", "cost_est")

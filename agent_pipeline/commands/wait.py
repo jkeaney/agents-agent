@@ -84,9 +84,19 @@ def _wait_tokens(usage_norm: dict | None) -> dict | None:
     return None
 
 
-def _events_fields(events: list[dict], rejected: int) -> dict:
+def _events_fields(events: list[dict], rejected: int, reasons: list | None = None, counts: dict | None = None) -> dict:
     collapsed = supervisor.collapse_events(events)
-    return {"events": collapsed, "events_rejected": rejected, "blocked": any(e.get("blocking") is True for e in collapsed)}
+    result = {"events": collapsed, "events_rejected": rejected, "blocked": any(e.get("blocking") is True for e in collapsed),
+              "evidence_events": sum(e.get("category") == "evidence" for e in events)}
+    if rejected:
+        if counts is None:
+            counts = {}
+            for entry in reasons or []:
+                code = entry["reason"]
+                counts[code] = counts.get(code, 0) + 1
+        result["events_rejected_reasons"] = counts
+        result["events_rejected_lines"] = [[r["line"], r["reason"]] for r in (reasons or [])[:20]]
+    return result
 
 
 def _live_events(rec: state.RunRecord, repo: Path) -> dict:
@@ -94,8 +104,9 @@ def _live_events(rec: state.RunRecord, repo: Path) -> dict:
         return _events_fields([], 0)
     never_send = None
     with suppress(Exception): never_send = load_config(repo, allow_missing=True).never_send
-    events, rejected = supervisor.read_run_events(Path(rec.worktree), never_send=never_send)
-    return _events_fields(events, rejected)
+    counts = {}
+    events, rejected, reasons = supervisor.read_run_events(Path(rec.worktree), never_send=never_send, counts=counts)
+    return _events_fields(events, rejected, reasons, counts)
 
 
 def _finalize(repo: Path, rec: state.RunRecord, *, mark_reported: bool = False, full_report: bool = False) -> dict:
@@ -131,15 +142,24 @@ def _finalize(repo: Path, rec: state.RunRecord, *, mark_reported: bool = False, 
         elif snapshot_failed: snapshot_absent = "failed"
         elif (rec.excluded or {}).get("count", 0) > 0: snapshot_absent = "excluded_only"
         else: snapshot_absent = "clean"
+    worker_status = _worker_status(rec.report, rec.events or [])
+    attention = set()
+    if worker_status is None: attention.add("no_status_line")
+    elif worker_status != "done": attention.add("worker_" + worker_status)
+    if rec.events_rejected: attention.add("events_rejected")
+    if snapshot_failed: attention.add("snapshot_failed")
+    if worker_status in ("done", "partial") and not any(e.get("category") == "evidence" for e in (rec.events or [])): attention.add("no_evidence")
+    scope = {*rec.scope_files, *rec.new_files}
+    if scope and any(p not in scope for p in diff.get("paths", [])): attention.add("out_of_scope")
     payload = {
-        "run_id": rec.run_id, "item_id": rec.item_id, "model": f"{rec.executor}/{rec.model}", "status": rec.outcome or rec.state,
+        "run_id": rec.run_id, "item_id": rec.item_id, "worker_status": worker_status, "attention": sorted(attention), "status": rec.outcome or rec.state, "model": f"{rec.executor}/{rec.model}",
         **state.role_fields(rec), "exit": rec.exit_code, **({"stop_reason": rec.stop_reason} if rec.stop_reason else {}),
         "tokens": _wait_tokens(rec.usage_norm), "cost_est": rec.cost_est,
         "cost_source": cost_source, "window_share": rec.window_share,
         "wall_s": round(rec.ended - rec.started, 2) if rec.ended and rec.started else None,
         "diff_stat": diff, "excluded": rec.excluded or {"paths": [], "count": 0}, "worktree_path": rec.worktree,
         "snapshot": rec.snapshot, **({"snapshot_absent": snapshot_absent} if snapshot_absent is not None else {}),
-        **_events_fields(rec.events or [], rec.events_rejected or 0),
+        **_events_fields(rec.events or [], rec.events_rejected or 0, rec.events_rejected_reasons or [], rec.events_rejected_counts or None),
     }
     payload["worker_status"] = _worker_status(rec.report, payload["events"])
     if payload["worker_status"] in BLOCKED_STATUSES: payload["blocked"] = True

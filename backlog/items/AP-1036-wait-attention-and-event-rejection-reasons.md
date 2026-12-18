@@ -2,7 +2,7 @@
 id: AP-1036
 title: "aa wait puts the worker's own status first, explains rejected run events by reason and line, and counts evidence"
 name: "Explain rejected worker evidence"
-status: ready
+status: done
 class: standard
 depends: []
 files: [agent_pipeline/supervisor.py, agent_pipeline/state.py, agent_pipeline/commands/wait.py, tests/test_wait_status_and_events.py, tests/test_wait_attention.py, tests/test_supervisor_fail.py]

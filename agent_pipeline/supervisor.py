@@ -292,58 +292,66 @@ def collapse_events(events: list[dict]) -> list[dict]:
     return out
 
 
-def _parse_event_line(raw_line: bytes) -> tuple[dict, list[tuple[str, str]]] | None:
+def _parse_event_line(raw_line: bytes) -> tuple[dict, list[tuple[str, str]]] | str:
     try:
         obj = json.loads(raw_line.decode("utf-8"))
     except (UnicodeDecodeError, ValueError):
-        return None
+        return "bad_json"
     if not isinstance(obj, dict):
-        return None
+        return "not_object"
     keys = set(obj)
-    if not EVENT_REQUIRED_KEYS.issubset(keys) or not keys.issubset(EVENT_ALLOWED_KEYS):
-        return None
+    if not EVENT_REQUIRED_KEYS.issubset(keys):
+        return "missing_key"
+    if not keys.issubset(EVENT_ALLOWED_KEYS):
+        return "unknown_key"
     cat, summary, blocking = obj["category"], obj["summary"], obj["blocking"]
     if not isinstance(cat, str) or cat not in EVENT_CATEGORIES:
-        return None
-    if not isinstance(summary, str) or not summary.strip() or len(summary) > EVENT_SUMMARY_MAX_CHARS:
-        return None
+        return "bad_category"
+    if not isinstance(summary, str) or not summary.strip():
+        return "summary_empty"
+    if len(summary) > EVENT_SUMMARY_MAX_CHARS:
+        return "summary_too_long"
     if _has_control(summary) or any(ch in _LINE_BREAKS for ch in summary):
-        return None
+        return "summary_multiline"
     if not isinstance(blocking, bool):
-        return None
+        return "blocking_not_bool"
     ev: dict = {"category": cat, "summary": summary, "blocking": blocking}
     if cat == "silence" or "seconds" in obj:
         seconds = obj.get("seconds")
         if cat != "silence" or blocking or type(seconds) is not int or not 1 <= seconds <= SILENCE_MAX_SECONDS:
-            return None
+            return "seconds_invalid"
         ev["seconds"] = seconds
     if cat == "evidence" or "command" in obj:
         command = obj.get("command")
-        if cat != "evidence" or blocking or not isinstance(command, str) or not command.strip() or len(command) > EVENT_COMMAND_MAX_CHARS:
-            return None
+        if cat != "evidence" or blocking:
+            return "command_not_evidence"
+        if not isinstance(command, str) or not command.strip():
+            return "command_missing"
+        if len(command) > EVENT_COMMAND_MAX_CHARS:
+            return "command_too_long"
         if _has_control(command) or any(ch in _LINE_BREAKS for ch in command):
-            return None
+            return "command_multiline"
         ev["command"] = command
     checks: list[tuple[str, str]] = []
     if "paths" in obj:
         paths = obj["paths"]
         if not isinstance(paths, list) or len(paths) > EVENT_MAX_PATHS:
-            return None
+            return "paths_invalid"
         clean: list[str] = []
         for p in paths:
             if not isinstance(p, str) or not p or not p.strip():
-                return None
+                return "paths_invalid"
             if _has_control(p) or any(ch in _LINE_BREAKS for ch in p):
-                return None
+                return "paths_invalid"
             if (p.startswith(("/", "\\")) or os.path.isabs(p)
                     or PurePosixPath(p).is_absolute() or PureWindowsPath(p).is_absolute() or PureWindowsPath(p).drive):
-                return None
+                return "path_absolute"
             if ".." in re.split(r"[/\\]", p):
-                return None
+                return "path_parent"
             posix_p = p.replace("\\", "/")
             norm = posixpath.normpath(posix_p)
             if norm in ("", ".", "..") or norm.startswith("../"):
-                return None
+                return "paths_invalid"
             clean.append(p)
             checks.append((norm, posix_p))
         ev["paths"] = clean
@@ -377,28 +385,34 @@ def _paths_matching_never_send(patterns: list[str] | None, paths: set[str]) -> s
     return {p for p, ps in probes.items() if any(x in matched for x in ps)}
 
 
-def read_run_events(wt: Path | str | None, *, never_send: list[str] | None = ()) -> tuple[list[dict], int]:
+def read_run_events(wt: Path | str | None, *, never_send: list[str] | None = (), counts: dict | None = None) -> tuple[list[dict], int, list[dict]]:
     """Safely read, validate, bound, and deduplicate `<wt>/.ap-run/events.jsonl`."""
+    if counts is not None:
+        counts.clear()
+    def unreadable():
+        if counts is not None:
+            counts["unreadable"] = 1
+        return [], 1, [{"line": 1, "reason": "unreadable"}]
     if not wt:
-        return [], 0
+        return [], 0, []
     meta_path = Path(wt) / worktree.RUN_META_DIR
     try:
         dir_fd = os.open(meta_path, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
     except FileNotFoundError:
-        return [], 0
+        return [], 0, []
     except OSError:
-        return [], 1
+        return unreadable()
     try:
         flags = os.O_RDONLY | os.O_NOFOLLOW | getattr(os, "O_NONBLOCK", 0)
         try:
             fd = os.open(RUN_EVENTS_FILE, flags, dir_fd=dir_fd)
         except FileNotFoundError:
-            return [], 0
+            return [], 0, []
         except OSError:
-            return [], 1
+            return unreadable()
         try:
             if not stat.S_ISREG(os.fstat(fd).st_mode):
-                return [], 1
+                return unreadable()
             chunks, total, limit = [], 0, EVENTS_MAX_BYTES + 1
             while total < limit:
                 chunk = os.read(fd, limit - total)
@@ -408,7 +422,7 @@ def read_run_events(wt: Path | str | None, *, never_send: list[str] | None = ())
                 total += len(chunk)
             raw = b"".join(chunks)
         except OSError:
-            return [], 1
+            return unreadable()
         finally:
             os.close(fd)
     finally:
@@ -425,21 +439,28 @@ def read_run_events(wt: Path | str | None, *, never_send: list[str] | None = ())
     else:
         data = raw
 
-    rejected = 1 if truncated else 0
+    rejected = 0
+    reasons = []
+    def reject(line, reason):
+        nonlocal rejected
+        rejected += 1
+        if counts is not None:
+            counts[reason] = counts.get(reason, 0) + 1
+        reasons.append({"line": line, "reason": reason})
     candidates: list[tuple[dict, list[tuple[str, str]]]] = []
-    for raw_line in data.split(b"\n"):
+    for line, raw_line in enumerate(data.split(b"\n"), 1):
         if raw_line.endswith(b"\r"):
             raw_line = raw_line[:-1]
         if not raw_line.strip():
             continue
         parsed = _parse_event_line(raw_line)
-        if parsed is None:
-            rejected += 1
+        if isinstance(parsed, str):
+            reject(line, parsed)
         else:
-            candidates.append(parsed)
+            candidates.append((line, *parsed))
 
     all_probes: set[str] = set()
-    for _ev, checks in candidates:
+    for _line, _ev, checks in candidates:
         for norm, posix_p in checks:
             all_probes.add(norm)
             if posix_p.endswith("/"):
@@ -448,18 +469,21 @@ def read_run_events(wt: Path | str | None, *, never_send: list[str] | None = ())
 
     accepted: list[dict] = []
     accepted_count, silence_seen = 0, False
-    for ev, checks in candidates:
+    for line, ev, checks in candidates:
         if any(norm in withheld or (posix_p.endswith("/") and posix_p in withheld) for norm, posix_p in checks):
-            rejected += 1
+            reject(line, "path_never_send")
             continue
         if accepted_count >= EVENTS_MAX_COUNT or (ev["category"] == "silence" and silence_seen):
-            rejected += 1
+            reject(line, "over_count" if accepted_count >= EVENTS_MAX_COUNT else "duplicate_silence")
             continue
         silence_seen = silence_seen or ev["category"] == "silence"
         accepted_count += 1
         if not accepted or accepted[-1] != ev:
             accepted.append(ev)
-    return accepted, rejected
+    if truncated:
+        reject(data.count(b"\n") + 1, "file_truncated")
+    reasons.sort(key=lambda r: r["line"])
+    return accepted, rejected, reasons[:20]
 
 
 def run_ceiling(repo, rec: RunRecord, cfg=None) -> tuple[float | None, str]:
@@ -508,7 +532,8 @@ def _snapshot_and_report(repo: Path, rec: RunRecord, cfg=None, *, cause=None) ->
         never_send = cfg.never_send if cfg is not None else None
         wt, excluded = Path(rec.worktree), []
         with suppress(Exception):
-            rec.events, rec.events_rejected = read_run_events(wt, never_send=never_send)
+            rec.events_rejected_counts = {}
+            rec.events, rec.events_rejected, rec.events_rejected_reasons = read_run_events(wt, never_send=never_send, counts=rec.events_rejected_counts)
         try:
             if snap := worktree.snapshot(wt, f"ap: snapshot {rec.run_id}{tag}", exclude=exclude, repo=repo, excluded=excluded):
                 rec.snapshot = snap
@@ -711,7 +736,7 @@ class _Run:
                 patch_run(repo, rec, HEARTBEAT_FIELDS); last_hb = now
                 if no_signal_s and silence is None:
                     with suppress(Exception):
-                        events, _ = read_run_events(rec.worktree, never_send=cfg.never_send)
+                        events, _, _ = read_run_events(rec.worktree, never_send=cfg.never_send)
                         if silence := next((e for e in events if e["category"] == "silence"), None):
                             runaway_at = min(now + silence["seconds"], deadline)
             total = ceiling_tokens(normalise_usage(rec.executor, cur_usage))
