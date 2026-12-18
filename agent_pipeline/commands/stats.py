@@ -195,7 +195,7 @@ def run(args) -> int:
             worker_cache_read_tokens=detail["worker_cache_read_tokens"],
             landed_builders=detail["landed_builders"],
             **{k: detail[k] for k in ("repeat_reads", "repeat_reads_withheld", "repeat_read_count", "worker_overlap",
-                                     "polling", "gate_watch", "double_read_count_label", "orchestrator_activities")},
+                                     "polling", "gate_watch", "double_read_count_label", "orchestrator_activities", "wrapped_unreadable")},
             roles=detail["roles"],
             totals=detail["totals"],
             legacy_tokens_per_landing=detail["legacy_tokens_per_landing"],
@@ -295,6 +295,8 @@ def run(args) -> int:
             print(f"    {name:<15} turns={act['turns']:<4} total={act['total']:,}  "
                   f"cache_read={_tok_text(act['cache_read'])}  remaining={_tok_text(act['remaining'])}  "
                   f"per_landed={_ratio_text(act['per_landed_builder'], landed_b)}")
+    if isinstance(acts, dict) and acts.get("unattributed", {}).get("total"):
+        print(f"    unattributed={acts['unattributed']['total']}")
     print(f"  worker_tokens={t_stats.get('worker_tokens', 0):,}  "
           f"review_tokens={t_stats.get('review_tokens', 0):,}  "
           f"double_reads={t_stats.get('double_read_count', 0)}  "

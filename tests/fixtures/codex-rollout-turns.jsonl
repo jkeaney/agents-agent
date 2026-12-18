@@ -1,0 +1,8 @@
+{"type": "turn_context", "payload": {"turn_id": "invented-1", "model": "example-model", "effort": "low"}}
+{"type": "response_item", "payload": {"type": "custom_tool_call", "name": "exec", "input": "aa run example", "call_id": "invented-call-1"}}
+{"type": "event_msg", "payload": {"type": "token_count", "info": {"last_token_usage": {"total_tokens": 100, "input_tokens": 90}, "total_token_usage": {"total_tokens": 150}, "model_context_window": 1000}}}
+{"type": "turn_context", "payload": {"turn_id": "invented-2", "model": "example-model", "effort": "low"}}
+{"type": "response_item", "payload": {"type": "custom_tool_call", "name": "exec", "input": "aa wait example", "call_id": "invented-call-2"}}
+{"type": "event_msg", "payload": {"type": "token_count", "info": {"last_token_usage": {"total_tokens": 200, "input_tokens": 190}, "total_token_usage": {"total_tokens": 350}, "model_context_window": 1000}}}
+{"type": "turn_context", "payload": {"turn_id": "invented-3", "model": "example-model", "effort": "low"}}
+{"type": "event_msg", "payload": {"type": "token_count", "info": {"last_token_usage": {"total_tokens": 300, "input_tokens": 290}, "total_token_usage": {"total_tokens": 650}, "model_context_window": 1000}}}

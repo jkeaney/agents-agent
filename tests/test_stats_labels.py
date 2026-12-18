@@ -252,17 +252,19 @@ class StatsLabelTests(HermeticTestCase):
 
         payload = self._json()
         acts = payload["telemetry"]["orchestrator_activities"]
-        self.assertEqual(set(acts.keys()), {"shaping_repair", "dispatch", "wait_poll", "gate_verify", "other"})
+        self.assertEqual(set(acts.keys()), {"shaping_repair", "dispatch", "wait_poll", "gate_verify", "other", "unattributed"})
         self.assertEqual(acts["dispatch"]["total"], 200)
         self.assertEqual(acts["wait_poll"]["total"], 100)
         self.assertEqual(acts["gate_verify"]["total"], 100)
         self.assertEqual(acts["shaping_repair"]["total"], 200)
         self.assertEqual(acts["other"]["total"], 50)
+        self.assertEqual(acts["unattributed"], {"turns": 0, "total": 0, "cache_read": 0, "remaining": 0, "per_landed_builder": 0.0})
         self.assertEqual(sum(b["total"] for b in acts.values()), payload["telemetry"]["roles"]["orchestrator"]["total"])
 
         code, out, err = self._run_cli()
         self.assertEqual(code, 0, err)
         self.assertIn("orchestrator activities:", out)
+        self.assertNotIn("unattributed=", out)
         for name in ("shaping_repair", "dispatch", "wait_poll", "gate_verify", "other"):
             self.assertIn(name, out)
 

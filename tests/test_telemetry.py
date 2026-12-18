@@ -6,7 +6,7 @@ import tempfile
 from pathlib import Path
 from unittest import mock
 
-from agent_pipeline import telemetry
+from agent_pipeline import telemetry, status
 from agent_pipeline.state import append_log
 from tests.helpers import HermeticTestCase, copy_repo
 
@@ -1020,7 +1020,7 @@ class DriverSessionTests(HermeticTestCase):
     def test_no_driver_detected(self):
         acct, session = telemetry.driver_session(self.repo)
         self.assertIsNone(acct)
-        self.assertEqual(session, {"tokens": None, "cache_read": None, "source": "unavailable"})
+        self.assertEqual(session, {"tokens": None, "cache_read": None, "source": "unavailable", "model": None, "effort": None, "context_used": None, "context_window": None})
 
     def test_claude_session_counts_this_session_only(self):
         _jsonl(self.transcript_dir / "s1.jsonl", [
@@ -1157,12 +1157,13 @@ class OrchestratorActivityTests(HermeticTestCase):
             _, detail = telemetry.summarize_detail(self.repo)
 
         acts = detail["orchestrator_activities"]
-        self.assertEqual(set(acts.keys()), {"shaping_repair", "dispatch", "wait_poll", "gate_verify", "other"})
+        self.assertEqual(set(acts.keys()), {"shaping_repair", "dispatch", "wait_poll", "gate_verify", "other", "unattributed"})
         self.assertEqual(acts["wait_poll"], {"turns": 2, "total": 150, "cache_read": 100, "remaining": 50, "per_landed_builder": 75.0})
         self.assertEqual(acts["dispatch"], {"turns": 2, "total": 500, "cache_read": 350, "remaining": 150, "per_landed_builder": 250.0})
         self.assertEqual(acts["gate_verify"], {"turns": 3, "total": 400, "cache_read": 270, "remaining": 130, "per_landed_builder": 200.0})
         self.assertEqual(acts["shaping_repair"], {"turns": 2, "total": 350, "cache_read": 200, "remaining": 150, "per_landed_builder": 175.0})
         self.assertEqual(acts["other"], {"turns": 1, "total": 100, "cache_read": 50, "remaining": 50, "per_landed_builder": 50.0})
+        self.assertEqual(acts["unattributed"], {"turns": 0, "total": 0, "cache_read": 0, "remaining": 0, "per_landed_builder": 0.0})
         self.assertEqual(sum(b["total"] for b in acts.values()), detail["roles"]["orchestrator"]["total"])
 
     def test_activity_missing_cache_read_zero_landings_and_codex_conservation(self):
@@ -1199,9 +1200,9 @@ class OrchestratorActivityTests(HermeticTestCase):
         c_acts = c_detail["orchestrator_activities"]
         self.assertEqual(c_acts["dispatch"]["turns"], 1)
         self.assertEqual(c_acts["gate_verify"]["turns"], 1)
-        self.assertEqual(c_acts["other"]["total"], 900)
-        self.assertEqual(c_acts["other"]["cache_read"], 600)
-        self.assertEqual(c_acts["other"]["remaining"], 300)
+        self.assertEqual(c_acts["unattributed"], {"turns": 0, "total": 900, "cache_read": None, "remaining": None, "per_landed_builder": None})
+        self.assertEqual(c_detail["roles"]["orchestrator"]["cache_read"], 600)
+        self.assertEqual(c_detail["roles"]["orchestrator"]["remaining"], 300)
         self.assertEqual(sum(b["total"] for b in c_acts.values()), c_detail["roles"]["orchestrator"]["total"])
 
     def test_configured_gate_in_compound_command_is_gate_verify(self):
@@ -1456,3 +1457,52 @@ class OrchestratorActivityTests(HermeticTestCase):
         self.assertEqual(acts["gate_verify"]["turns"], len(positives))
         self.assertEqual(acts["gate_verify"]["turns"] + acts["shaping_repair"]["turns"], len(positives) + len(negatives))
         self.assertEqual(sum(b["total"] for b in acts.values()), detail["roles"]["orchestrator"]["total"])
+
+
+class CodexTurnAttributionTests(HermeticTestCase):
+    def test_real_schema_turns_and_remainder(self):
+        fixture = Path(__file__).parent / "fixtures" / "codex-rollout-turns.jsonl"
+        tracker = telemetry._Tracker((Path.cwd(),), {"green_files": {}, "worktrees": []})
+        telemetry._read_codex((Path.cwd(),), fixture, None, tracker)
+        activities = telemetry._orchestrator_activities(tracker, None, 0)
+        self.assertEqual(activities["dispatch"]["total"], 100)
+        self.assertEqual(activities["wait_poll"]["total"], 200)
+        self.assertEqual(activities["unattributed"]["total"], 50)
+        self.assertEqual(sum(a["total"] for a in activities.values()), tracker.orchestrator.total)
+
+    def test_argv_shell(self):
+        tracker = telemetry._Tracker((Path.cwd(),), {"green_files": {}, "worktrees": []})
+        tracker.record_tool("shell", {"command": ["bash", "-lc", "aa run example"]}, "t")
+        self.assertEqual(telemetry._classify_turn(tracker.turn_calls["t"], None), "dispatch")
+
+
+class CodexReworkTests(HermeticTestCase):
+    def test_wrapped_scripts_and_unreadable(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "dispatch.sh").write_text("aa run example\n", encoding="utf-8")
+            (root / "wait.sh").write_text("aa wait example\n", encoding="utf-8")
+            (root / "large.sh").write_text("x" * 65537, encoding="utf-8")
+            tracker = telemetry._Tracker((root,), {"green_files": {}, "worktrees": []})
+            for i, cmd in enumerate(("bash dispatch.sh", "sh wait.sh", "source dispatch.sh", ". dispatch.sh", "./dispatch.sh")):
+                tracker.record_tool("shell", {"command": cmd}, str(i))
+                self.assertEqual(telemetry._classify_turn(tracker.turn_calls[str(i)], None), "wait_poll" if i == 1 else "dispatch")
+            tracker.record_tool("shell", {"command": "bash missing.sh; sh large.sh"}, "bad")
+            self.assertEqual(tracker.wrapped_unreadable, 2)
+            self.assertNotEqual(telemetry._classify_turn(tracker.turn_calls["bad"], None), "dispatch")
+
+    def test_driver_context_latest_repeated_snapshot(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            usage = {"last_token_usage": {"input_tokens": 90, "total_tokens": 100}, "total_token_usage": {"total_tokens": 100}, "model_context_window": 1000}
+            transcript = _jsonl(root / "rollout.jsonl", [
+                {"type": "turn_context", "payload": {"model": "old", "effort": "low"}},
+                {"type": "event_msg", "payload": {"type": "token_count", "info": usage}},
+                {"type": "turn_context", "payload": {"model": "new", "effort": "high"}},
+                {"type": "event_msg", "payload": {"type": "token_count", "info": usage}},
+            ])
+            with mock.patch.object(telemetry, "_host_path", return_value=("codex", transcript)):
+                acct, session = telemetry.driver_session(root)
+            self.assertEqual((acct, session["tokens"], session["model"], session["effort"], session["context_used"], session["context_window"]), ("codex", 100, "new", "high", 90, 1000))
+            line = status.format_driver({"account": acct, "session": session, "windows": [], "reserve": {"enabled": False}})
+            self.assertIn("model=new@high ctx=90/1000", line)

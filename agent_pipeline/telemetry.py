@@ -340,6 +340,9 @@ class _Tracker:
         self.turn_tokens: dict[str, int] = {}
         self.turn_acc: dict[str, _RoleAcc] = {}
         self._synth_turns = 0
+        self.unattributed = 0
+        self.wrapped_unreadable = 0
+        self.model = self.effort = self.context_used = self.context_window = None
 
     def add_orchestrator(self, tok: int, cr: int | None, cost_usd: float | None = None, turn_id: str | None = None) -> None:
         if turn_id is not None:
@@ -380,6 +383,30 @@ class _Tracker:
     def record_tool(self, name: str, inp: dict, turn_id: str, ts: float | None = None) -> None:
         tool = name.lower()
         bash_cmd = inp.get("command") or inp.get("cmd") if tool in _BASH_TOOLS else None
+        if isinstance(bash_cmd, list) and all(isinstance(x, str) for x in bash_cmd):
+            bash_cmd = bash_cmd[2] if len(bash_cmd) == 3 and Path(bash_cmd[0]).name in ("bash", "sh") and bash_cmd[1] in ("-c", "-lc") else shlex.join(bash_cmd)
+        if isinstance(bash_cmd, str):
+            segments, bad = _shell_scan(bash_cmd)
+            paths = []
+            if not bad and segments:
+                for seg in segments:
+                    if len(seg) == 2 and seg[0] in ("bash", "sh", "source", "."):
+                        paths.append(seg[1])
+                    elif len(seg) == 1 and seg[0].startswith("./"):
+                        paths.append(seg[0])
+                    else:
+                        paths = []
+                        break
+            if paths:
+                contents = []
+                for path in paths:
+                    try:
+                        target = self.aliases[0] / path
+                        if not target.is_file() or target.stat().st_size > 65536: raise OSError()
+                        contents.append(target.read_text(encoding="utf-8"))
+                    except (OSError, ValueError, UnicodeError):
+                        self.wrapped_unreadable += 1
+                bash_cmd = "\n".join(contents)
         self.turn_calls.setdefault(turn_id, []).append(bash_cmd.strip() if isinstance(bash_cmd, str) and bash_cmd.strip() else None)
         if tool in _READ_TOOLS or tool in _EDIT_TOOLS:
             for key in ("file_path", "path", "pattern"):
@@ -474,12 +501,18 @@ def _read_codex(aliases: tuple[Path, ...], transcript: Path | None, since_ts: fl
     if (session := transcript or _find_session("codex", aliases)) is None or not session.is_file(): return False
     max_total, max_cache, max_cost, seen_snap = 0, None, None, set()
     turns: list[tuple[int, int | None, float | None]] = []
+    tid = "codex-initial"
+    delta_total = 0
     _utok = lambda u: _int(u.get("total_tokens")) or (_int(u.get("input_tokens")) + _int(u.get("output_tokens")))
     _ucache = lambda u: next((v for k in ("cached_input_tokens", "cache_read_input_tokens", "cache_read_tokens") if (v := _opt_int(u.get(k))) is not None), None)
     for idx, d in _iter_jsonl(session):
         ts = _parse_ts(d.get("timestamp"))
         if since_ts is not None and ts is not None and ts < since_ts: continue
         t, p = d.get("type"), d.get("payload")
+        if t == "turn_context" and isinstance(p, dict):
+            tid = f"codex-{idx}"
+            tracker.model, tracker.effort = p.get("model"), p.get("effort")
+            tracker.context_used = tracker.context_window = None
         side = bool(d.get("isSidechain")) or (isinstance(p, dict) and bool(p.get("isSidechain"))) or "subagent" in str(d.get("source") or "").lower()
         usd = _extract_cost_usd(d)
         if t == "event_msg" and isinstance(p, dict) and p.get("type") == "token_count" and isinstance(info := p.get("info"), dict):
@@ -490,23 +523,35 @@ def _read_codex(aliases: tuple[Path, ...], transcript: Path | None, since_ts: fl
                     max_total, max_cache = t_tot, t_cr
                 if usd is not None:
                     max_cost = usd if max_cost is None else max(max_cost, usd)
-            elif isinstance(last, dict) and (snap := (side, json.dumps(tot, sort_keys=True)) if isinstance(tot, dict) else (side, idx)) not in seen_snap:
+            if not side:
+                tracker.context_window = _opt_int(info.get("model_context_window"))
+                if isinstance(last, dict):
+                    tracker.context_used = _opt_int(last.get("input_tokens"))
+            if isinstance(last, dict) and (snap := (side, json.dumps(tot, sort_keys=True)) if isinstance(tot, dict) else (side, idx)) not in seen_snap:
                 seen_snap.add(snap)
                 if side: tracker.add_subagent(_utok(last), _ucache(last), usd)
-                else: tracker.add_orchestrator(_utok(last), _ucache(last), usd)
+                else:
+                    tracker.add_orchestrator(_utok(last), _ucache(last), usd, turn_id=tid)
+                    delta_total += _utok(last)
         elif t == "turn.completed" and isinstance(u := d.get("usage"), dict):
             if side: tracker.add_subagent(_utok(u), _ucache(u), usd)
             else: turns.append((_utok(u), _ucache(u), usd))
         elif not side and t == "response_item" and isinstance(p, dict) and p.get("type") in ("function_call", "custom_tool_call") and isinstance(p.get("name"), str):
             raw = p.get("arguments") or p.get("input")
-            try: args = json.loads(raw) if isinstance(raw, str) else (raw if isinstance(raw, dict) else {})
+            try: args = json.loads(raw) if isinstance(raw, str) and p.get("type") != "custom_tool_call" else ({"command": raw} if isinstance(raw, str) and p.get("name") == "exec" else (raw if isinstance(raw, dict) else {}))
             except ValueError: args = {}
-            tracker.record_tool(p["name"], args, f"codex-{idx}", ts=ts)
+            tracker.record_tool("shell" if p["name"] == "exec" else p["name"], args, tid, ts=ts)
         elif not side and t == "item.completed" and isinstance(it := d.get("item"), dict) and it.get("type") == "command_execution" and isinstance(it.get("command"), str):
             tracker.record_tool("Bash", {"command": it["command"]}, f"codex-{idx}", ts=ts)
         elif not side and t == "assistant" and isinstance(msg := d.get("message"), dict): tracker.record_blocks(msg.get("content"), f"codex-{idx}", ts=ts)
     if max_total > 0:
-        tracker.add_orchestrator(max_total, max_cache, max_cost)
+        remainder = max(0, max_total - delta_total)
+        if remainder:
+            remainder_cache = max_cache - tracker.orchestrator_cache_read_tokens if max_cache is not None and max_cache >= tracker.orchestrator_cache_read_tokens else None
+            tracker.orchestrator.add(remainder, remainder_cache, max_cost)
+            if remainder_cache is not None: tracker.orchestrator_cache_read_tokens += remainder_cache
+            tracker.orchestrator_tokens += remainder
+            tracker.unattributed += remainder
     else:
         for tok, cr, usd in turns:
             tracker.add_orchestrator(tok, cr, usd)
@@ -565,11 +610,11 @@ def driver_session(repo: Path | str) -> tuple[str | None, dict]:
     transcript; called only for `ap status --driver`."""
     a, r = Path(os.path.abspath(repo)), Path(repo).resolve()
     aliases = (r,) if a == r else (r, a)
-    none = {"tokens": None, "cache_read": None, "source": "unavailable"}
+    none = {"tokens": None, "cache_read": None, "source": "unavailable", "model": None, "effort": None, "context_used": None, "context_window": None}
     if (hp := _host_path(aliases)) is None: return None, none
     tracker = _Tracker(aliases, {"green_files": {}, "worktrees": []})
     if not READERS[hp[0]](aliases, hp[1], None, tracker): return hp[0], none
-    return hp[0], {"tokens": tracker.orchestrator_tokens, "cache_read": tracker.orchestrator.cache_read(), "source": "transcript"}
+    return hp[0], {"tokens": tracker.orchestrator_tokens, "cache_read": tracker.orchestrator.cache_read(), "source": "transcript", "model": tracker.model, "effort": tracker.effort, "context_used": tracker.context_used, "context_window": tracker.context_window}
 
 
 _POLL_PREFIXES = ("ap wait", "ap status", "sleep")
@@ -891,6 +936,9 @@ def _orchestrator_activities(tracker: _Tracker, gate: str | None, landings: int)
         turns[bucket] += 1
         if (tacc := tracker.turn_acc.get(tid)) is not None and tacc.total > 0:
             accs[bucket].add(tacc.total, tacc.cache_read())
+    accs["unattributed"] = _RoleAcc()
+    if tracker.unattributed: accs["unattributed"].add(tracker.unattributed, None)
+    turns["unattributed"] = 0
     return {
         k: {
             "turns": turns[k],
@@ -899,7 +947,7 @@ def _orchestrator_activities(tracker: _Tracker, gate: str | None, landings: int)
             "remaining": accs[k].remaining(),
             "per_landed_builder": round(accs[k].total / landings, 2) if landings > 0 else None,
         }
-        for k in _ACTIVITY_BUCKETS
+        for k in (*_ACTIVITY_BUCKETS, "unattributed")
     }
 
 
@@ -1018,6 +1066,7 @@ def summarize_detail(repo: Path | str, since: str | float | int | None = None, c
     detail = {
         **over,
         "orchestrator_activities": _orchestrator_activities(tracker, gate_cmd, landings),
+        "wrapped_unreadable": tracker.wrapped_unreadable,
         "double_read_count_label": "repeat_read_count + worker_overlap.files",
         "scope": scope,
         "start_ts": log_since,

@@ -103,6 +103,11 @@ def format_driver(d: dict, now: float | None = None) -> str:
     if not d.get("account"): return "driver: none detected"
     tok = d["session"].get("tokens")
     bits = [f"driver: {d['account']}", f"session={'unknown' if tok is None else tok}"]
+    session = d["session"]
+    if session.get("model") is not None:
+        bits.append(f"model={session['model']}@{session.get('effort')}")
+    if session.get("context_used") is not None and session.get("context_window") is not None:
+        bits.append(f"ctx={session['context_used']}/{session['context_window']}")
     for w in d["windows"]:
         pct = "?" if w["used_fraction"] is None else round(w["used_fraction"] * 100)
         when = until(w["resets_at"], now_s) if w.get("resets_at") else "reset time unknown"
