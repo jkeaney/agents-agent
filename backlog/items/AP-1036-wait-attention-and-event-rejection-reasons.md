@@ -5,7 +5,7 @@ name: "Explain rejected worker evidence"
 status: ready
 class: standard
 depends: []
-files: [agent_pipeline/supervisor.py, agent_pipeline/state.py, agent_pipeline/commands/wait.py, tests/test_wait_status_and_events.py, tests/test_wait_attention.py]
+files: [agent_pipeline/supervisor.py, agent_pipeline/state.py, agent_pipeline/commands/wait.py, tests/test_wait_status_and_events.py, tests/test_wait_attention.py, tests/test_supervisor_fail.py]
 verify: "python3 -m unittest tests.test_wait_status_and_events tests.test_wait_attention tests.test_supervisor_fail"
 slot: none
 priority: P1
