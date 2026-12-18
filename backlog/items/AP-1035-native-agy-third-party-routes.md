@@ -5,7 +5,7 @@ name: "Route agy's separate Claude allowance"
 status: ready
 class: standard
 depends: [AP-1034]
-files: [agent_pipeline/models.toml, agent_pipeline/models_check.py, agent_pipeline/commands/models.py, tests/test_models_refresh.py, tests/test_models_agy_3p.py, tests/test_model_family.py]
+files: [agent_pipeline/models.toml, agent_pipeline/models_check.py, agent_pipeline/commands/models.py, tests/test_models_refresh.py, tests/test_models_agy_3p.py, tests/test_model_family.py, tests/test_route.py, tests/test_usage_routing.py, tests/test_usage_routing_last.py]
 verify: "python3 -m unittest tests.test_models_agy_3p tests.test_models_refresh tests.test_usage_agy"
 slot: none
 priority: P1
@@ -30,7 +30,7 @@ The agy listing offers `claude-opus-5-5-{low,medium,high}` and `claude-sonnet-5-
    - purpose tags matching their direct-Claude counterparts;
    - enabled by default (OD-2 B, "the tokens are there to be used").
    The chosen effort maps to the matching id suffix through the existing agy effort path. A test asserts that `--effort medium` launches `claude-opus-5-5-medium`.
-3. **Pool-safe routing:** with `5h:gemini` at 0.99 and `5h:3p` at 0.0, `recommend` marks Gemini models `quota paused` and keeps `agy-claude-*` eligible. With `5h:3p` full, the reverse holds. Both are tested.
+3. **Pool-safe routing:** with `5h:gemini` at 1.0 (paused; 0.99 classifies `near` by existing quota semantics) and `5h:3p` at 0.0, `recommend` marks Gemini models `quota paused` and keeps `agy-claude-*` eligible. With `5h:3p` full, the reverse holds. Both are tested.
 4. **Listing labels:** `aa models list` (text and `--json`) shows `pool` (the `usage_groups` joined, or `account`) and `family` for each model, so agy-Claude never reads as direct Claude.
 5. **Refresh:** `aa models refresh` writes no duplicate rows for these bases and keeps the shipped keys. A test covers this.
 6. Red-first tests in `tests/test_models_agy_3p.py`. The full gate passes. Provider Drift lane: field names and listing format must come from a real `agy models` listing captured read-only. Stop with `NEEDS_SOURCE` if none is available.
