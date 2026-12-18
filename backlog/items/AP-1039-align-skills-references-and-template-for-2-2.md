@@ -2,7 +2,7 @@
 id: AP-1039
 title: "Update skills, references, the config template and README for 2.2 driver-meter, pool, family, retry and wait behaviour"
 name: "Teach drivers the 2.2 signals"
-status: blocked
+status: ready
 class: standard
 depends: [AP-1035, AP-1036, AP-1037]
 files: [skills/orchestrate/SKILL.md, skills/review/SKILL.md, references/prompt-standard.md, references/providers.md, templates/pipeline.toml, README.md]
