@@ -5,7 +5,7 @@ name: "Prepare next minor release surfaces"
 status: ready
 class: light
 depends: [AP-1040]
-files: [agent_pipeline/__init__.py, .claude-plugin/plugin.json, CHANGELOG.md, README.md]
+files: [agent_pipeline/__init__.py, .claude-plugin/plugin.json, CHANGELOG.md, README.md, docs/install-and-update.md]
 verify: "python3 -m unittest tests.test_release_check tests.test_install_entry && python3 tools/release_check.py"
 slot: none
 priority: P1
