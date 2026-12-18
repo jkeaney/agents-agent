@@ -400,7 +400,7 @@ class StatusDriverTests(HermeticTestCase):
         self._transcript()
         self._reading("claude", 0.5)
         with mock.patch.object(telemetry, "_iter_jsonl", side_effect=AssertionError("transcript read")), \
-             mock.patch.object(telemetry, "driver_session", side_effect=AssertionError("driver_session")), \
+             mock.patch.object(telemetry, "driver_session", side_effect=AssertionError("transcript read")), \
              mock.patch("builtins.open", wraps=open) as op:
             st = status.status(self.repo, self._cfg(), self.now)
         self.assertNotIn("driver", st)

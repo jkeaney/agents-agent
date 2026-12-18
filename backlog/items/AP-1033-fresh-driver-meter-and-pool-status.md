@@ -2,7 +2,7 @@
 id: AP-1033
 title: "aa status refreshes the driver meter, shows the age of every quota sample, and reports per-pool state"
 name: "Show live driver quota and pool states"
-status: ready
+status: done
 class: standard
 depends: []
 files: [agent_pipeline/status.py, agent_pipeline/commands/status.py, tests/test_status_driver_quota.py, tests/test_core.py, agent_pipeline/telemetry.py]

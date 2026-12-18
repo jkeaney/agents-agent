@@ -9,7 +9,7 @@ from pathlib import Path
 from . import supervisor, worktree
 from .config import Config, QuotaCfg, resolve_report_zone
 from .executors import EXECUTORS
-from .quota import QuotaBook
+from .quota import QuotaBook, USAGE_PROBE_INTERVAL_S
 from .state import (LIVENESS_STATES, LOCK_GRACE_SECONDS, LockHeld, OrchestratorLock, _lock_is_live,
                     append_log, fingerprint_matches, foreign_live, in_flight, is_foreign, list_runs,
                     pending_record, held_runs, resource_occupancy, pid_alive, save_run, state_dir)
@@ -56,10 +56,17 @@ def _quota_section(repo: Path, cfg: Config, now: float) -> dict:
     out = {}
     for acct in accounts:
         readings = book.utilization_status(acct, now)
+        raw = book._read_raw().get(acct, {}).get("utilization", {})
         wins = [{**w, "anchor": _iso(w["anchor"]), "paused_until": _iso(w["paused_until"]), "reopened_at": _iso(w["reopened_at"]),
-                 "used_fraction": (rd := readings.get(w["name"], {})).get("value"), "resets_at": _iso(rd.get("resets_at"))}
+                 "used_fraction": (rd := readings.get(w["name"], {})).get("value"), "resets_at": _iso(rd.get("resets_at")),
+                 "sampled_at": _iso(rd.get("ts")), "age_s": (age := max(0.0, now - rd["ts"]) if rd else None),
+                 "source": raw.get(w["name"], {}).get("source") if rd else None,
+                 **({"stale": True} if age is not None and age > DRIVER_STALE_S else {})}
                 for w in book.window_status(acct, now)]
-        out[acct] = {"status": book.status(acct, now), "headroom": round(book.headroom(acct, now), 4), "windows": wins}
+        pools = {n.split(":", 1)[1] for n in {*readings, *(w["name"] for w in wins)} if ":" in n}
+        out[acct] = {"status": book.status(acct, now), "headroom": round(book.headroom(acct, now), 4), "windows": wins,
+                     **({"stale": True} if any(w.get("stale") for w in wins) else {}),
+                     **({"pools": {p: {"status": book.status(acct, now, groups=(p,)), "headroom": round(book.headroom(acct, now, groups=(p,)), 4)} for p in sorted(pools)}} if pools else {})}
     return out
 
 
@@ -118,6 +125,16 @@ def roles_section(cfg: Config, catalogue=None, down: set[str] | frozenset = froz
 
 def status(repo, cfg: Config, now: float | None = None, driver: bool = False) -> dict:
     repo, now = Path(repo), float(time.time() if now is None else now)
+    from . import telemetry
+    absolute, resolved = Path(os.path.abspath(repo)), repo.resolve()
+    aliases = (resolved,) if absolute == resolved else (resolved, absolute)
+    host_path = None if cfg.roles.orchestrator else telemetry._host_path(aliases)
+    acct = cfg.roles.orchestrator or (host_path[0] if host_path else None)
+    if acct:
+        book = QuotaBook(repo, cfg.quota)
+        readings = book.utilization_status(acct, now)
+        if not readings or now - max(rd["ts"] for rd in readings.values()) > USAGE_PROBE_INTERVAL_S:
+            book.refresh_usage(now, accounts={acct}, cfg=cfg, respect_probe_switches=True)
     live = in_flight(repo)
     rows = [_run_row(r, now) for r in live]
     pending = [_run_row(r, now) for r in pending_record(repo)]
@@ -162,7 +179,16 @@ def _account_headroom_label(q: dict) -> str:
 
 
 def format_compact(st: dict) -> str:
-    q_parts = [f"{a}:{q['status']}({_account_headroom_label(q)})" for a, q in sorted(st["quota"].items())]
+    def token(a, q):
+        different = [(p, v) for p, v in sorted(q.get("pools", {}).items()) if v["status"] != q["status"]]
+        age = max((w["age_s"] for w in q.get("windows", []) if w.get("stale") and w.get("age_s") is not None), default=0)
+        if different:
+            label = "[" + ", ".join(f"{p}:{v['status']}({round(v['headroom'] * 100)}%)" for p, v in different) + "]"
+            if q.get("stale"): label += f" (sampled {_fmt_age(age)} ago)"
+        else:
+            label = f"({_account_headroom_label(q)}" + (f", sampled {_fmt_age(age)} ago" if q.get("stale") else "") + ")"
+        return f"{a}:{q['status']}{label}"
+    q_parts = [token(a, q) for a, q in sorted(st["quota"].items())]
     pending_str = f" pending_record={len(st['pending_record'])}" if st.get("pending_record") else ""
     held_str = f" held={len(st['held'])}" if st.get("held") else ""
     foreign_str = f" foreign={len(st['foreign'])}" if st.get("foreign") else ""
