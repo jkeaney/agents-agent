@@ -5,7 +5,7 @@ name: "Route agy's separate Claude allowance"
 status: ready
 class: standard
 depends: [AP-1034]
-files: [agent_pipeline/models.toml, agent_pipeline/models_check.py, agent_pipeline/commands/models.py, tests/test_models_refresh.py, tests/test_models_agy_3p.py]
+files: [agent_pipeline/models.toml, agent_pipeline/models_check.py, agent_pipeline/commands/models.py, tests/test_models_refresh.py, tests/test_models_agy_3p.py, tests/test_model_family.py]
 verify: "python3 -m unittest tests.test_models_agy_3p tests.test_models_refresh tests.test_usage_agy"
 slot: none
 priority: P1
