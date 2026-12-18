@@ -5,7 +5,7 @@ name: "Show live driver quota and pool states"
 status: ready
 class: standard
 depends: []
-files: [agent_pipeline/status.py, agent_pipeline/commands/status.py, tests/test_status_driver_quota.py]
+files: [agent_pipeline/status.py, agent_pipeline/commands/status.py, tests/test_status_driver_quota.py, tests/test_core.py]
 verify: "python3 -m unittest tests.test_status_driver_quota tests.test_resource_slots tests.test_roles"
 slot: none
 priority: P1
