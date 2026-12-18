@@ -5,7 +5,7 @@ name: "Keep reviews independent by model family"
 status: ready
 class: heavy
 depends: [AP-1033, AP-1038]
-files: [agent_pipeline/selection/catalogue.py, agent_pipeline/selection/roles.py, agent_pipeline/commands/build.py, agent_pipeline/status.py, agent_pipeline/models.toml, tests/test_model_family.py]
+files: [agent_pipeline/selection/catalogue.py, agent_pipeline/selection/roles.py, agent_pipeline/commands/build.py, agent_pipeline/status.py, agent_pipeline/models.toml, tests/test_model_family.py, agent_pipeline/commands/models.py, tests/test_roles.py, tests/test_review_runs.py, tests/test_cli_and_doctor.py]
 verify: "python3 -m unittest tests.test_model_family tests.test_roles tests.test_review_runs"
 slot: none
 priority: P1
