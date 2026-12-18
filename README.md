@@ -22,7 +22,7 @@ You describe a task and Claude (the orchestrator) writes a prompt for it. `aa ru
 - **Preflight:** `aa run` checks declared paths against the base ref and refuses overlap with in-flight runs' files.
 - **Routing:** per-class and empirical, with no brand rules: package and environment faults do not count against a model, and purpose-tier reference rates price unmeasured models.
 - **Visibility:** structured worker status, untruncated reports, evidence events, and an orchestrator token breakdown in `aa stats`.
-- **Reviews:** a reviewer run on a different account than the builder (`--role reviewer`), for risky changes.
+- **Reviews:** a reviewer run on a different account and family than the builder (`--role reviewer`), for risky changes.
 - **Projects:** any language. The test gate is a command you set in `.agent-pipeline.toml`.
 - **Where it runs:** macOS and Linux, or a dev container ([recipe](references/devcontainer.md)).
 - **Not included:** `aa` does not parse your backlog, build prompts or merge for you. Those are the orchestrator's job (the skills in `skills/`).
@@ -47,11 +47,11 @@ See [CHANGELOG.md](CHANGELOG.md) for what changed and what was and was not measu
 
 ## Roles
 
-An optional `[roles]` table in `.agent-pipeline.toml` names the account that drives (`orchestrator`), the accounts or model keys that may build (`workers`) and the ones that may review (`reviewers`); see [templates/pipeline.toml](templates/pipeline.toml). `aa run --role reviewer --of <run_id>` runs a reviewer on the named builder run. It uses a different account than the builder and refuses when none is available. A reviewer run is never recorded as landed. Without a `[roles]` table, routing is unchanged.
+An optional `[roles]` table in `.agent-pipeline.toml` names the account that drives (`orchestrator`), the accounts or model keys that may build (`workers`) and the ones that may review (`reviewers`); see [templates/pipeline.toml](templates/pipeline.toml). `aa run --role reviewer --of <run_id>` runs a reviewer on the named builder run. It uses a different account and family than the builder and refuses when none is available. A reviewer run is never recorded as landed. Without a `[roles]` table, routing is unchanged.
 
 ## Quickstart
 
-A real session on a disposable Python repo (`calc.py`, `tests/test_calc.py`, and a `pyproject.toml`) with `codex` enabled in `.agent-pipeline.toml`, captured with a Codex worker; long JSON is elided with `...`. Historical note: this transcript was captured with the pre-rename command `ap` and is reproduced literally. In v2.0.0 (proposed) the same verbs are run as `aa`.
+A real session on a disposable Python repo (`calc.py`, `tests/test_calc.py`, and a `pyproject.toml`) with `codex` enabled in `.agent-pipeline.toml`, captured with a Codex worker; long JSON is elided with `...`. The wait output includes illustrative current `worker_status` and `attention` fields. Historical note: this transcript uses the pre-rename command `ap`; the same verbs now use `aa`.
 
 ```text
 $ ap init --trunk main
@@ -65,7 +65,7 @@ $ ap run --task-class small --model gpt-6-luna --effort low --item DEMO-1 --prom
 {"run_id": "run-20261216-010931-629f51", "model": "codex/gpt-6-luna", "effort": "low", "effort_source": "explicit", "task_class": "small", "base": "main", "attempt": 1, "worktree_path": "/workspaces/demo/worktrees/run-20261216-010931-629f51", "prompt_tokens_est": 57, "pid": 111052, "route_reason": "explicit"}
 
 $ ap wait --next
-{"run_id": "run-20261216-010931-629f51", "item_id": "DEMO-1", "model": "codex/gpt-6-luna", "status": "ok", "exit": 0, "stop_reason": "completed", "tokens": {"cache_read": 47677, "cache_write": null, "ceiling": 2000000.0, "ceiling_source": "fixed", "input": 3354, "output": 333, "requests": null, "total": 51364}, "cost_est": 0.000979, "wall_s": 13.0, "diff_stat": {"files": 1, "insertions": 4, "deletions": 0, "paths": ["tests/test_calc.py"]}, ... "blocked": false}
+{"run_id": "run-20261216-010931-629f51", "item_id": "DEMO-1", "worker_status": "done", "attention": [], "status": "ok", "model": "codex/gpt-6-luna", "exit": 0, "stop_reason": "completed", "tokens": {"cache_read": 47677, "cache_write": null, "ceiling": 2000000.0, "ceiling_source": "fixed", "input": 3354, "output": 333, "requests": null, "total": 51364}, "cost_est": 0.000979, "wall_s": 13.0, "diff_stat": {"files": 1, "insertions": 4, "deletions": 0, "paths": ["tests/test_calc.py"]}, ... "blocked": false}
 
 $ git merge --squash task/run-20261216-010931-629f51 && python3 -m unittest && git commit -m "DEMO-1: test clamp bounds"
 Ran 2 tests in 0.000s — OK
@@ -92,9 +92,9 @@ Run `aa --help` or `aa <verb> --help` for flags.
 - `aa init`: create a minimal `.agent-pipeline.toml` (from [templates/pipeline.toml](templates/pipeline.toml)). `aa init --agents` adds portable, path-free, `AP_RUN_ID`-guarded worker-safe instructions to `AGENTS.md`.
 - `aa doctor`: check repo health, onboarding needs, crashes, stale installed skills, quota resets, and provider logins. `--quick --json` is a fast preflight with binary checks only. The full run lists every provider, enabled or disabled, warns when both the `agents-agent` and legacy `agent-pipeline` plugins are active or a new session is needed to load plugin skills, and reports the discovered `delivery_profile` (`docs/aa-profile.md`, `docs/delivery-profile.md` or `docs/ap-profile.md`).
 - `aa run` (alias `build`): dispatch a worker in an isolated worktree (`--task-class`, `--prompt`, `--model`, `--role`, `--of`). Base-ref path preflight uses `--files`, `--new-file` and `--require-path` (and `[project] require_scope` when set), and refuses when files overlap an in-flight run. `--resource <name>` queues the run for a `[limits.resources]` slot, enforcing its `max_parallel`.
-- `aa wait`: block until a run finishes (`--next` collects the next completed run and prints JSON with `diff_stat`). Output adds structured `worker_status`, `report_path` (untruncated; `--full-report` prints it), `out_of_scope_paths`, `"evidence"` run events, `ceiling_used` / `ceiling_basis`, the `window_share` of quota drawn, and `cost_source`.
+- `aa wait`: block until a run finishes (`--next` collects the next completed run and prints JSON with `diff_stat`). Read `worker_status` and `attention` before transport `status`; `events_rejected_reasons` reports rejected event reasons. Output adds `report_path` (untruncated; `--full-report` prints it), `out_of_scope_paths`, `"evidence"` run events, `ceiling_used` / `ceiling_basis`, the `window_share` of quota drawn, and `cost_source`.
 - `aa record`: record a run's outcome (`--outcome landed`, `--outcome rework --cause <cause> --notes <file>`, or `--hold <reason>` for a run awaiting an external gate, dependency or owner call). Causes: `stale_premise`, `package_verify`, `package_scope`, `package`, `model`, `environment`, `other`; add `--subtag` to refine. `--gate-status` and `--gate-note` record the gate result.
-- `aa status`: show in-flight runs and current provider quota windows.
+- `aa status`: show in-flight runs and provider quota windows, sample age, `stale` readings and `pools`; `--driver` includes the driver meter. See [providers](references/providers.md).
 - `aa models`: inspect, check drift against, or refresh the model catalogue (`list`, `check`, `refresh`); `aa models recommend` suggests a model and effort by per-class empirical routing: package and environment faults are excluded, purpose-tier reference rates fill gaps, `unpriced` / `unmeasured` flags mark missing data, provider balance breaks ties, and reviewers inherit the builder's class.
 - `aa stats`: report run counts, landings, token spend, and model performance, plus a disjoint orchestrator activity token breakdown (`shaping_repair`, `dispatch`, `wait_poll`, `gate_verify`, `other`) and per-run `window_share`.
 

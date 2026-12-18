@@ -5,7 +5,7 @@ description: Judge a worker diff against its prompt acceptance and test gate, re
 
 # Review: Judge a Worktree Diff
 
-You are given the task prompt/acceptance, the worktree diff or `diff_stat`, and the test gate output. Judge from these alone. The reviewer is a different provider from the builder unless the run says `independent: false`, in which case the orchestrator reads the verdict with that in mind.
+You are given the task prompt/acceptance, the worktree diff or `diff_stat`, and the test gate output. Judge from these alone. The reviewer differs from the builder in account and family unless the run says `independent: false`, in which case the orchestrator reads the verdict with that in mind. See `../../references/providers.md`.
 
 ## Checklist
 

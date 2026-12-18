@@ -2,7 +2,7 @@
 id: AP-1040
 title: "Move install and devcontainer Git pins from @v2.1.1 to @v2.2.0 across templates, docs, and pin tests"
 name: "Move install and container version pins"
-status: blocked
+status: ready
 class: light
 depends: [AP-1039]
 files: [templates/devcontainer.json, references/devcontainer.md, docs/install-and-update.md, README.md, tests/test_install_entry.py]

@@ -24,7 +24,7 @@ Before calling `aa run --task-class <cls> --prompt <file>`, confirm all seven it
 6. **Model pin & routing** (class comes from the blast-radius sizing in `skills/triage/SKILL.md`):
    - Pick the cheapest empirically reliable model for the class. Specialist-lane and `large` tasks pass `--model <key>`; others leave it to the router (0-trial exploration is `small`-only). Models flagged `unpriced` never claim a measured USD win.
    - Provider balance across parallel runs (below `max_concurrent`) is a tie-break only; it never overrides reliability or a large cost difference.
-   - Rework moves off the model that failed: `aa` excludes it when `--model` is absent. When the recorded `--cause` is a package cause (`package`, `stale_premise`, `package_verify`, `package_scope`) or `environment`, pass the same `--model` again; the router neither demotes nor auto-excludes it.
+   - Rework moves off the model that failed: `aa` excludes it when `--model` is absent. For a package cause (`package`, `stale_premise`, `package_verify`, `package_scope`) or `environment`, `aa` keeps a prior pin itself; do not re-pass `--model`. A previously routed model is routed again. `--model auto` releases a pin and re-routes.
    - Reviewers are picked by `--role reviewer --of <run_id>`, not pinned (except a recorded `independent: false` exception), and inherit the builder's task class, so `large` builds get `large`-capable cross-family reviewers.
 7. **Effort:** pass `--effort low`, `medium` or `high` on every `aa run`, and give every sub-agent an explicit effort at one of those levels. Owner ruling 2026-12-10: nothing higher unless the owner asks.
 
@@ -102,8 +102,17 @@ Only the first `silence` event is honoured; it is capped at the run deadline and
 **Quoted counts and figures:** for every count, figure or measurement the report quotes (tests run, words, sizes, timings), append one `evidence` event with the exact command that produced it: `blocking` is `false`, `summary` is the quoted figure (≤ 200 chars), `command` is required (one line, ≤ 500 chars).
 `printf '%s\n' '{"category":"evidence","summary":"tests.test_parser: Ran 23 tests, OK","blocking":false,"command":"python3 -m unittest tests.test_parser"}' >> "$AP_RUN_EVENTS"`
 
+A rejected evidence line and its correction (each object is one line):
+
+```json
+{"category":"evidence","summary":"tests passed","blocking":false,"command":"python3 -m unittest\ndone"}
+{"category":"evidence","summary":"tests passed","blocking":false,"command":"python3 -m unittest"}
+```
+
+The first is refused as `command_multiline`; a missing required key is `missing_key`. Evidence requires `blocking`, `category`, `command`, and `summary`. Other rejection codes include `summary_too_long` and `unknown_key`. `aa wait` reports counts in `events_rejected_reasons` and refused line numbers with reasons in `events_rejected_lines` (up to 20).
+
 **Orchestrator rule:** `aa wait` surfaces accepted events in `events` and sets `blocked: true` whenever any accepted event has `blocking: true`. When `blocked: true`, hold landing until every blocking event is resolved (even if `status` is `ok`); a `scope` event never authorizes editing or landing extra paths on its own.
-`worker_status` is the last valid `STATUS:` line of the report (`done`, `blocked`, `stale_premise`, `partial`, `needs_source`), else `blocked` when an event blocks; `blocked`, `stale_premise` and `needs_source` also set `blocked: true`. `aa wait` truncates long reports (`report_truncated: true`); the full text is at `report_path`, or rerun with `--full-report`.
+`worker_status` is the last valid `STATUS:` line of the report (`done`, `blocked`, `stale_premise`, `partial`, `needs_source`), else `blocked` when an event blocks; `blocked`, `stale_premise` and `needs_source` also set `blocked: true`. `attention` lists signals such as `no_status_line`, `worker_partial`, `events_rejected`, `snapshot_failed`, `no_evidence`, and `out_of_scope`; `evidence_events` counts accepted evidence events. `aa wait` truncates long reports (`report_truncated: true`); the full text is at `report_path`, or rerun with `--full-report`.
 
 ## Reading your limits
 

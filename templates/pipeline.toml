@@ -55,9 +55,14 @@
 # build = 1
 
 # [roles]
-# orchestrator = "claude"  # account that drives; reserved for the driver unless [quota.<account>] says otherwise
+# orchestrator = "claude"  # the reserve applies only from reserve_at; list workers to keep builds off the driver's account
 # workers = ["qwen", "claude-kimi"]  # accounts or model keys that may build; unset means every routable model
 # reviewers = ["codex", "opus"]  # accounts or model keys that may review, never on the builder's account
+
+# Exclusive-driver example (under [roles]):
+# orchestrator = "codex"
+# workers = ["claude", "agy"]
+# reviewers = ["claude", "agy", "qwen"]
 
 # [quota.claude]
 # windows = ["5h", "weekly"]

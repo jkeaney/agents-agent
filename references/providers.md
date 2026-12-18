@@ -14,6 +14,12 @@ Agents Agent (`aa`) drives headless executor CLIs. Run `aa doctor` at session st
 
 **Verified** means login probe, usage/quota handling, and live worker runs were exercised end to end (Codex: run `run-20261216-010931-629f51`, `codex/gpt-6-luna`, 2026-12-16). **Experimental** means supported in code but not verified end to end.
 
+## Accounts, pools and families
+
+An account is the billing identity; a pool is a quota sub-window, such as agy's `gemini` and `3p`; a family is the model vendor. Independent review requires a different account and a different family from the builder.
+
+Agy model IDs use `<id>-<effort>`; select effort through `--effort`. The `agy-claude-*` routes are enabled by default; disable them with `disabled = ["agy-claude-opus", "agy-claude-sonnet"]` under `[models]`. In `aa status` JSON, each account's `pools` maps pool names to `status` and `headroom`; text output shows pools whose status differs from the account. Window `sampled_at` and `age_s` show sample age; `stale` marks old readings. `aa status --driver` adds driver windows, their `used_fraction`, `age_s`, and reserve information.
+
 ## Adding a CLI executor
 
 Add one `Provider` entry to `PROVIDERS` in `agent_pipeline/executors.py`. Its key is the executor and account name. Set `program` and `argv_template` as individual arguments. Use `{model}`, `{prompt}` for argv input, and `{effort}` to insert `effort_flag`. Prompts use stdin by default.
