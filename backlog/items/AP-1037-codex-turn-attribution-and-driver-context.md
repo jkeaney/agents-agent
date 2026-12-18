@@ -5,7 +5,7 @@ name: "Split Codex driver tokens by activity"
 status: ready
 class: standard
 depends: [AP-1034]
-files: [agent_pipeline/telemetry.py, agent_pipeline/status.py, agent_pipeline/commands/stats.py, tests/test_telemetry.py, tests/fixtures/codex-rollout-turns.jsonl]
+files: [agent_pipeline/telemetry.py, agent_pipeline/status.py, agent_pipeline/commands/stats.py, tests/test_telemetry.py, tests/fixtures/codex-rollout-turns.jsonl, tests/test_stats_labels.py]
 verify: "python3 -m unittest tests.test_telemetry tests.test_stats_labels"
 slot: none
 priority: P2
