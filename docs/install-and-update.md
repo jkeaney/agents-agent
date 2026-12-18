@@ -37,7 +37,7 @@ Claude Code discovers newly installed or updated plugin skills only after you st
 Then, in each project you want to drive with `aa`:
 
 ```sh
-aa --version        # 2.1.1
+aa --version        # 2.2.0
 aa init             # writes a minimal .agent-pipeline.toml
 aa doctor           # checks the repo and your provider logins
 ```
