@@ -2,7 +2,7 @@
 id: AP-1035
 title: "Discover and catalogue agy's third-party Claude routes with their pool, family and effort suffixes"
 name: "Route agy's separate Claude allowance"
-status: blocked
+status: ready
 class: standard
 depends: [AP-1034]
 files: [agent_pipeline/models.toml, agent_pipeline/models_check.py, agent_pipeline/commands/models.py, tests/test_models_refresh.py, tests/test_models_agy_3p.py]

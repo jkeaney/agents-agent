@@ -26,10 +26,14 @@ _REQUIRED = ("executor", "model_id", "account", "context_k", "cost")
 _OPTIONAL = {"enabled": True, "offered": True, "price": None, "price_source": None,
              "price_fetched": None, "tags": None, "limits": None, "released": None,
              "efforts": [], "default_effort": "default", "takes_effort_flag": True,
-             "notes": None, "usage_groups": [], "reported_as": [], "aliases": [], "use": None}
+             "notes": None, "usage_groups": [], "reported_as": [], "aliases": [], "use": None, "family": None}
 _IGNORED = ("intelligence", "tier", "speed", "classes", "opt_in",
             "strengths", "declared", "use_for", "best_when", "avoid_when")
 _POOL_WORD = re.compile(r"[a-z0-9-]+")
+# Model vendor by model-id prefix; `o<digit>` ids are OpenAI's reasoning series.
+FAMILY_PREFIXES = (("claude-", "anthropic"), ("gpt-", "openai"), ("gemini-", "google"),
+                   ("qwen", "alibaba"), ("kimi", "moonshot"))
+_O_SERIES = re.compile(r"o\d")
 
 
 class Model(NamedTuple):
@@ -40,6 +44,16 @@ class Model(NamedTuple):
     efforts: tuple[str, ...] = (); default_effort: str = "default"; takes_effort_flag: bool = True
     notes: str | None = None; usage_groups: tuple[str, ...] = ()
     reported_as: tuple[str, ...] = (); aliases: tuple[str, ...] = (); use: Mapping | None = None
+    family: str = ""
+
+
+def infer_family(model_id: str, executor: str, account: str = "") -> str:
+    """Vendor family from the model-id prefix; else the executor, or a claude profile's account."""
+    for prefix, family in FAMILY_PREFIXES:
+        if model_id.startswith(prefix): return family
+    if _O_SERIES.match(model_id): return "openai"
+    if executor.startswith(PROFILE_PREFIX) and executor not in PROVIDERS and account: return account
+    return executor or account
 
 
 user_models_path = lambda: (Path(h) if (h := os.environ.get("AP_CONFIG_HOME")) else Path.home() / ".config" / "agent-pipeline") / "models.toml"
@@ -169,6 +183,9 @@ def _build(key: str, f: dict) -> Model:
     if de not in (efforts or ("default",)): raise ConfigError(f"model {key!r}: default_effort {de!r} not in efforts")
     ug = _strs(key, "usage_groups", f.get("usage_groups", []))
     if not all(_POOL_WORD.fullmatch(x) for x in ug): raise ConfigError(f"model {key!r}: invalid usage_groups")
+    family = f.get("family")
+    if family is not None and not (isinstance(family, str) and _POOL_WORD.fullmatch(family)):
+        raise ConfigError(f"model {key!r}: family must match [a-z0-9-]+, got {family!r}")
     return Model(
         key=key, executor=ex, model_id=f["model_id"], account=f["account"],
         context_k=_int(key, "context_k", f["context_k"], 1), cost=f["cost"],
@@ -181,6 +198,7 @@ def _build(key: str, f: dict) -> Model:
         notes=_str_or_none(key, "notes", f.get("notes")), usage_groups=ug,
         reported_as=_strs(key, "reported_as", f.get("reported_as", [])),
         aliases=_strs(key, "aliases", f.get("aliases", [])), use=_use(key, f.get("use")),
+        family=family or infer_family(f["model_id"], ex, f["account"]),
     )
 
 
@@ -225,6 +243,13 @@ def canonical_runs(runs, cat: dict[str, Model]) -> list[dict]:
 
 def catalogue_row(catalogue: dict[str, Model], name: str) -> Model | None:
     return catalogue.get(name) or next((m for m in catalogue.values() if m.model_id == name or name in m.reported_as), None)
+
+
+def model_family(catalogue: dict[str, Model], executor: str, model: str, account: str = "") -> str:
+    """Family of a run's model: its catalogue row's (same executor first), else inferred from the id."""
+    row = next((m for m in catalogue.values() if m.executor == executor and model in (m.key, m.model_id, *m.aliases)), None)
+    if model and (row or (row := catalogue_row(catalogue, model))): return row.family
+    return infer_family(model or "", executor or "", account)
 
 
 def normalise_model(name: str, catalogue: dict[str, Model]) -> str:

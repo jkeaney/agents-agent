@@ -117,10 +117,13 @@ def roles_section(cfg: Config, catalogue=None, down: set[str] | frozenset = froz
     from .selection import roles
     from .selection.catalogue import load_catalogue
     cat = load_catalogue() if catalogue is None else catalogue
-    workers = {cat[k].account for k in roles.pool(cfg, cat, "worker")}
-    reviewers = {cat[k].account for k in roles.pool(cfg, cat, "reviewer")} - set(down)
+    built = {(cat[k].account, cat[k].family) for k in roles.pool(cfg, cat, "worker")}
+    review = {(cat[k].account, cat[k].family) for k in roles.pool(cfg, cat, "reviewer") if cat[k].account not in down}
+    workers, reviewers = {a for a, _ in built}, {a for a, _ in review}
+    # A worker account is a gap when one of its families has no reviewer on another account and of another family.
+    gaps = {a for a, f in built if not any(ra != a and rf != f for ra, rf in review)}
     return {"orchestrator": cfg.roles.orchestrator, "workers": sorted(workers), "reviewers": sorted(reviewers),
-            "review_gaps": sorted(w for w in workers if not reviewers - {w})}
+            "review_gaps": sorted(gaps)}
 
 
 def status(repo, cfg: Config, now: float | None = None, driver: bool = False) -> dict:

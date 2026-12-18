@@ -30,7 +30,7 @@ def register(sub) -> None:
     p_rec.add_argument("--exclude", action="append", default=[], help="model keys/ids to exclude")
     p_rec.add_argument("--role", choices=("worker", "reviewer"), default="worker",
                        help="pick from the [roles] workers or reviewers pool (default worker)")
-    p_rec.add_argument("--of", default=None, metavar="RUN", help="builder run; with --role reviewer, skip its account")
+    p_rec.add_argument("--of", default=None, metavar="RUN", help="builder run; with --role reviewer, skip its account and model family")
     p_rec.add_argument("--verbose", "-v", action="store_true", help="include full candidate table in JSON output")
     p_rec.add_argument("--json", action="store_true", help="emit JSON output")
 
@@ -53,7 +53,7 @@ def _recommend(args) -> int:
     builder = None
     try:
         from ..selection import roles
-        from ..selection.catalogue import load_catalogue
+        from ..selection.catalogue import load_catalogue, model_family
         cat = load_catalogue()
         if args.role == "reviewer":
             if not args.of: return _fail("--role reviewer needs --of RUN", 2)
@@ -62,7 +62,8 @@ def _recommend(args) -> int:
             if not args.task_class:
                 task_class = normalize_task_class(run.cls or cfg.models.default_class or "medium")
             builder = run.account or (cat[run.model].account if run.model in cat else "")
-            skip = roles.reviewer_exclusions(cfg, cat, builder)
+            family = model_family(cat, run.executor, run.model, builder)
+            skip = roles.reviewer_exclusions(cfg, cat, builder, family)
         else:
             skip = set(cat) - roles.pool(cfg, cat, "worker")
         exclude = [*(exclude or []), *sorted(skip)] or None
@@ -74,7 +75,7 @@ def _recommend(args) -> int:
         return _fail(str(exc), 2)
     data = _rec_to_dict(rec)
     if builder is not None and not data.get("model"):
-        data = {**data, "model": None, "reason": f"no reviewer from a provider other than {builder}"}
+        data = {**data, "model": None, "reason": roles.no_reviewer_reason(builder, family)}
     if args.json:
         if not getattr(args, "verbose", False):
             cands = data.get("candidates") or []

@@ -9,7 +9,7 @@ from .. import state, supervisor, worktree
 from ..config import CLASS_DEADLINES, Config, ConfigError, normalize_task_class
 from ..executors import codex_sandbox, default_effort_for, spec_for
 from ..scoring.log import read_log
-from ..selection.catalogue import load_catalogue
+from ..selection.catalogue import load_catalogue, model_family
 from ..selection.route import NON_MODEL_CAUSES, automatic_effort, is_review_item
 from ..state import (LIVENESS_STATES, AmbiguousRun, RunRecord, list_runs, resolve_run, role_fields, save_run,
                      state_dir)
@@ -191,12 +191,14 @@ def run(args) -> int:
     except ValueError as exc: return _fail(str(exc), 2)
     repo, cfg = _load(args)
     from ..selection import roles
-    role, builder, builder_account, item_id = getattr(args, "role", None) or "worker", None, "", args.item_id
+    role, builder, builder_account, builder_family, item_id = getattr(args, "role", None) or "worker", None, "", "", args.item_id
     if role == "reviewer":
         builder, builder_account, err = _builder_run(repo, args.of)
         if err is not None: return err
         item_id = item_id if is_review_item(item_id) else f"{item_id or builder.item_id or builder.run_id}-review"
-        pool_exclude = roles.reviewer_exclusions(cfg, load_catalogue(), builder_account)
+        cat = load_catalogue()
+        builder_family = model_family(cat, builder.executor, builder.model, builder_account)
+        pool_exclude = roles.reviewer_exclusions(cfg, cat, builder_account, builder_family)
     elif getattr(args, "of", None) is not None:
         return _fail("--of needs --role reviewer", 2)
     else:
@@ -245,7 +247,7 @@ def run(args) -> int:
                     inherit_model, inherit_effort = prior.model, prior.effort
                 else:
                     route_prefix = f"prior {prior.model} was routed; "
-        none_reason = f"no reviewer from a provider other than {builder_account}" if builder is not None else None
+        none_reason = roles.no_reviewer_reason(builder_account, builder_family) if builder is not None else None
         try:
             if inherit_model is not None:
                 executor, model_id, account, effort, explore, basis, route_reason = _resolve_model(repo, cfg, inherit_model, args.effort or inherit_effort, task_class, prompt_tokens_est, pool_exclude=pool_exclude, none_reason=none_reason)
@@ -269,7 +271,8 @@ def run(args) -> int:
             attempt=(prior.attempt + 1) if prior is not None else 1,
             prev_run=prior.run_id if prior is not None else None, prompt_sha=prompt_sha, role=role,
             reviews=builder.run_id if builder is not None else None,
-            independent=(account != builder_account) if builder is not None else None,
+            independent=(account != builder_account and model_family(cat, executor, model_id, account) != builder_family)
+                        if builder is not None else None,
             lane=lane, reason=reason, host=socket.gethostname(), scope_files=files, new_files=new, resources=resources,
         )
         try:

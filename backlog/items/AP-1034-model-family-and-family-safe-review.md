@@ -2,7 +2,7 @@
 id: AP-1034
 title: "Catalogue model family, family-safe reviewer exclusion, and family-aware independent and review_gaps"
 name: "Keep reviews independent by model family"
-status: ready
+status: done
 class: heavy
 depends: [AP-1033, AP-1038]
 files: [agent_pipeline/selection/catalogue.py, agent_pipeline/selection/roles.py, agent_pipeline/commands/build.py, agent_pipeline/status.py, agent_pipeline/models.toml, tests/test_model_family.py, agent_pipeline/commands/models.py, tests/test_roles.py, tests/test_review_runs.py, tests/test_cli_and_doctor.py]

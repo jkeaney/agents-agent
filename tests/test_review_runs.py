@@ -356,7 +356,7 @@ class ReviewerRoleRunTests(HermeticTestCase):
         self._cfg('[roles]\nreviewers = ["claude"]\n')
         b_run, _ = self._builder()
         self._assert_refused(["--role", "reviewer", "--of", b_run["run_id"]],
-                             "no reviewer from a provider other than claude")
+                             "no reviewer from a provider other than claude and a family other than anthropic")
 
     def test_of_is_required_and_must_resolve_to_one_finished_run_with_a_branch(self):
         self._cfg('[accounts]\nenabled = ["claude", "codex"]\n[roles]\nreviewers = ["codex"]\n')

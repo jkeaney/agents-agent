@@ -41,7 +41,12 @@ def pool(cfg, catalogue, role: str) -> set[str]:
     return {k for k, m in routable.items() if k in entries or m.account in entries}
 
 
-def reviewer_exclusions(cfg, catalogue, builder_account: str) -> set[str]:
-    """Model keys a reviewer pick must skip: outside the reviewers pool, or on the builder's account."""
+def reviewer_exclusions(cfg, catalogue, builder_account: str, builder_family: str) -> set[str]:
+    """Model keys a reviewer pick must skip: outside the reviewers pool, on the builder's account, or of its family."""
     allowed = pool(cfg, catalogue, "reviewer")
-    return {k for k, m in catalogue.items() if k not in allowed or m.account == builder_account}
+    return {k for k, m in catalogue.items()
+            if k not in allowed or m.account == builder_account or m.family == builder_family}
+
+
+def no_reviewer_reason(builder_account: str, builder_family: str) -> str:
+    return f"no reviewer from a provider other than {builder_account} and a family other than {builder_family}"

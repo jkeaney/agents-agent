@@ -8,6 +8,8 @@
 # `usage_groups`: quota pools drawn on (empty = whole-account windows).
 # `enabled = false` keeps a model out of routing unless enabled by project config.
 # `offered = false` means the provider no longer offers the model.
+# `family`: the model's vendor; inferred from the model_id prefix (claude- anthropic,
+# gpt-/o<digit> openai, gemini- google, qwen alibaba, kimi moonshot), else the executor.
 
 # flagship (Alibaba's qwen4-max announcement); verified on the Qwen subscription (2026-12-09)
 [models."qwen4-max"]
@@ -133,6 +135,7 @@ tags = { purpose = ["fast", "cheap"] }
 [models.fable]
 executor = "claude"
 model_id = "fable"
+family = "anthropic"   # the id names no vendor
 efforts = ["low", "medium", "high", "xhigh", "max"]
 default_effort = "medium"
 account = "claude"
@@ -148,6 +151,7 @@ tags = { purpose = ["frontier"] }
 [models.opus]
 executor = "claude"
 model_id = "opus"
+family = "anthropic"   # the id names no vendor
 reported_as = ["claude-opus-5-5"]   # the full name a session transcript reports
 efforts = ["low", "medium", "high", "xhigh", "max"]
 default_effort = "medium"
@@ -164,6 +168,7 @@ tags = { purpose = ["frontier", "coding"] }
 [models.sonnet]
 executor = "claude"
 model_id = "sonnet"
+family = "anthropic"   # the id names no vendor
 reported_as = ["claude-sonnet-5-5"]   # the full name a session transcript reports
 efforts = ["low", "medium", "high", "xhigh", "max"]
 default_effort = "medium"
@@ -180,6 +185,7 @@ tags = { purpose = ["coding"] }
 [models.haiku]
 executor = "claude"
 model_id = "haiku"
+family = "anthropic"   # the id names no vendor
 efforts = ["low", "medium", "high", "xhigh", "max"]
 default_effort = "medium"
 account = "claude"
@@ -568,6 +574,7 @@ tags = { purpose = ["fast", "cheap"] }
 [models."k3.1-pro"]
 executor = "claude-kimi"
 model_id = "k3.1-pro"
+family = "moonshot"   # the id names no vendor
 # price cited 2026-11-22: https://www.cloudzero.com/blog/kimi-api-pricing/
 price = { input = 2.00, output = 10.00 }
 price_source = "cited"
@@ -584,6 +591,7 @@ tags = { purpose = ["frontier", "coding"] }
 [models."k3.1-pro-highspeed"]
 executor = "claude-kimi"
 model_id = "k3.1-pro-highspeed"
+family = "moonshot"   # the id names no vendor
 # price cited 2026-11-22: https://www.cloudzero.com/blog/kimi-api-pricing/
 price = { input = 2.00, output = 10.00 }
 price_source = "cited"
@@ -600,6 +608,7 @@ tags = { purpose = ["coding", "fast"] }
 [models.k3]
 executor = "claude-kimi"
 model_id = "k3"
+family = "moonshot"   # the id names no vendor
 # price cited 2026-11-22: https://www.cloudzero.com/blog/kimi-api-pricing/
 price = { input = 3.00, output = 15.00, cache_read = 0.30, cache_write = 3.00 }
 price_source = "cited"
@@ -643,6 +652,7 @@ tags = { purpose = ["fast", "coding"] }
 [models."k3-256k"]
 executor = "claude-kimi"
 model_id = "k3-256k"
+family = "moonshot"   # the id names no vendor
 # price cited 2026-11-22: https://www.cloudzero.com/blog/kimi-api-pricing/
 price = { input = 3.00, output = 15.00, cache_read = 0.30, cache_write = 3.00 }
 price_source = "cited"

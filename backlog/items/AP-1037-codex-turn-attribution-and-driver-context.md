@@ -2,7 +2,7 @@
 id: AP-1037
 title: "Attribute Codex driver tokens per turn, recognise argv-list and wrapped commands, and report driver model and context fill"
 name: "Split Codex driver tokens by activity"
-status: blocked
+status: ready
 class: standard
 depends: [AP-1034]
 files: [agent_pipeline/telemetry.py, agent_pipeline/status.py, agent_pipeline/commands/stats.py, tests/test_telemetry.py, tests/fixtures/codex-rollout-turns.jsonl]

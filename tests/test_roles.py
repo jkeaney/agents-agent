@@ -64,15 +64,15 @@ class RolesTests(HermeticTestCase):
 
     def test_reviewer_exclusions_skip_builder_account(self):
         cfg = self._cfg('[accounts]\nenabled = ["claude", "codex"]\n[roles]\nreviewers = ["claude", "codex"]\n')
-        ex = roles.reviewer_exclusions(cfg, self.cat, "codex")
+        ex = roles.reviewer_exclusions(cfg, self.cat, "codex", "openai")
         self.assertNotIn("opus", ex)
         self.assertTrue(all(k in ex for k in self.cat if self.cat[k].account == "codex"))
         # A claude-kimi builder does not exclude the claude account.
-        ex = roles.reviewer_exclusions(cfg, self.cat, "claude-kimi")
+        ex = roles.reviewer_exclusions(cfg, self.cat, "claude-kimi", "moonshot")
         self.assertNotIn("opus", ex)
         self.assertNotIn("sonnet", ex)
         self.assertIn("k3.1-pro", ex)
-        self.assertIn("opus", roles.reviewer_exclusions(cfg, self.cat, "claude"))
+        self.assertIn("opus", roles.reviewer_exclusions(cfg, self.cat, "claude", "anthropic"))
 
     def _builder_run(self, account, model):
         state.save_run(self.repo, state.RunRecord(run_id="r1", item_id="X-1", account=account, model=model))
@@ -93,7 +93,7 @@ class RolesTests(HermeticTestCase):
         self.assertEqual(code, 0)
         doc = json.loads(out)
         self.assertIsNone(doc["model"])
-        self.assertEqual(doc["reason"], "no reviewer from a provider other than claude")
+        self.assertEqual(doc["reason"], "no reviewer from a provider other than claude and a family other than anthropic")
 
     def test_orchestrator_reserve_default_and_explicit_false(self):
         self.assertTrue(self._cfg('[roles]\norchestrator = "claude"\n').quota["claude"].reserve_for_orchestrator)
