@@ -2,7 +2,7 @@
   "name": "agent-pipeline",
   "image": "mcr.microsoft.com/devcontainers/python:3.12",
   "workspaceMount": "source=${localWorkspaceFolder}/..,target=/workspaces/agent-pipeline,type=bind",
-  "workspaceFolder": "/workspaces/agent-pipeline/main",
+  "workspaceFolder": "/workspaces/agent-pipeline/clean-root",
   "postCreateCommand": "sudo install -d -m 0755 /etc/agents-agent && echo danger-full-access | sudo tee /etc/agents-agent/codex-sandbox >/dev/null && sudo mkdir -p /home/vscode/.claude /home/vscode/.codex /home/vscode/.qwen /home/vscode/.gemini /home/vscode/.local/state/agent-pipeline /home/vscode/.config/agent-pipeline && sudo chown -R vscode:vscode /home/vscode/.local /home/vscode/.config /home/vscode/.claude /home/vscode/.codex /home/vscode/.qwen /home/vscode/.gemini /home/vscode/.local/state/agent-pipeline /home/vscode/.config/agent-pipeline && sudo ln -sf /opt/agent-pipeline/bin/aa /usr/local/bin/aa && sudo apt-get update && sudo apt-get install -y gh && npm install -g @anthropic-ai/claude-code@latest @openai/codex@latest @qwen-code/qwen-code@latest && curl -fsSL https://antigravity.google/cli/install.sh | bash && echo '[ -f \"$AP_CONFIG_HOME/keys.env\" ] && set -a && . \"$AP_CONFIG_HOME/keys.env\" && set +a' | tee -a ~/.bashrc ~/.zshenv >/dev/null && pip install -e .",
   "customizations": {
     "vscode": {
