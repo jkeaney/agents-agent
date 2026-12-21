@@ -186,8 +186,10 @@ class DevcontainerTemplateTests(HermeticTestCase):
         tpl = self.load('templates/devcontainer.json')
         own = self.load('.devcontainer/devcontainer.json')
         swapped = self.swapped_template()
-        for key in ('containerEnv', 'runArgs', 'workspaceMount', 'workspaceFolder'):
+        for key in ('containerEnv', 'runArgs', 'workspaceMount'):
             self.assertEqual(swapped[key], own[key], key)
+        # AA's own checkout lives in clean-root, not the template's <project>/main.
+        self.assertEqual(own['workspaceFolder'], '/workspaces/agent-pipeline/clean-root')
         self.assertEqual(own['runArgs'], ['--cpus=3', '--name=agent-pipeline', '--memory=3g', '--hostname=agent-pipeline-dev'])
         self.assertIs(own['init'], True)
         self.assertIs(tpl['init'], True)
