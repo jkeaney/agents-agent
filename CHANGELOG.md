@@ -1,5 +1,9 @@
 # Changelog
 
+## [2.2.3]
+
+- The AA dev container now opens `clean-root` as its workspace folder, so rebuilding it from the checkout gives the `aa` command. The container template is unchanged. Not exercised: a container rebuild from `clean-root`.
+
 ## [2.2.2]
 
 - **New Claude models:** `claude-opus-5-6` and `claude-sonnet-5-6` are now recognised as the full names behind the `opus` and `sonnet` aliases (`reported_as`), so driver and reviewer transcripts that report them are priced and attributed to the alias. No new routing rows: the aliases already follow the current release.
