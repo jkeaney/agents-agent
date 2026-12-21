@@ -1,5 +1,13 @@
 # Changelog
 
+## [2.2.2]
+
+- **New Claude models:** `claude-opus-5-6` and `claude-sonnet-5-6` are now recognised as the full names behind the `opus` and `sonnet` aliases (`reported_as`), so driver and reviewer transcripts that report them are priced and attributed to the alias. No new routing rows: the aliases already follow the current release.
+- **New Gemini model:** `gemini-helium` (agy, low to xhigh, default high) is catalogued but switched off (`enabled = false`; enable it in `[models]` to try it). It has no list price, context window or measured runs, and enabled it displaced measured models in routing. Switch it on once a run has measured it.
+- `aa models check` now reports no drift for Claude, Codex and agy. Qwen and Kimi could not be asked (no listing, no key). agy does not yet list Claude 5.6, so the `agy-claude-*` rows stay on 5.5.
+- **Dev container tools stay current:** `postCreateCommand` installs `@anthropic-ai/claude-code`, `@openai/codex` and `@qwen-code/qwen-code` at `@latest` on every create or rebuild, so the cached Claude Code feature layer no longer pins an old CLI. The agy installer already fetches the latest. The container template carries the same change.
+- Not exercised: a rebuild of the container itself; a live run on `claude-opus-5-6` or `claude-sonnet-5-6`.
+
 ## [2.2.1]
 
 - The AA dev container stores its Codex sandbox policy inside the container. Headless launchers pick up that policy even when they omit `AP_CODEX_SANDBOX`. The environment override still takes precedence.

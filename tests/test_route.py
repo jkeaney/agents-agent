@@ -873,7 +873,7 @@ class RouteTests(HermeticTestCase):
         self.assertEqual((rec.model, rec.effort, rec.exploratory), ("haiku", "medium", False))
         # Digest of the full Recommendation (all candidates), including agy Claude routes.
         digest = hashlib.sha256(json.dumps(rec.to_dict(), sort_keys=True).encode()).hexdigest()
-        self.assertEqual(digest, "3908052131ea8dc8e8ec7ff7420865831b7bed352d058c09a8a61dca68b26eaf")
+        self.assertEqual(digest, "5b2fb8a0bc3cc9f79b7e2829d3287976a3f06f176b211191b38610d197ee5b0d")
 
     def test_recommend_flags_orchestrator_account_and_appends_quota_suffix(self):
         self._write_cfg('[accounts]\nenabled = ["claude"]\n[roles]\norchestrator = "claude"\n')

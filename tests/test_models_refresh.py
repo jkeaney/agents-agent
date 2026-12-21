@@ -329,6 +329,13 @@ class ModelsDriftResolvedTests(HermeticTestCase):
             catalogued = [m.model_id for m in cat.values() if m.executor == ex and m.offered]
             self.assertEqual(models_check.compare(ex, catalogued, offered)[0], [], ex)
 
+    def test_claude_5_6_and_helium_known(self):
+        by_id = {m.model_id: m for m in catalogue.load_catalogue().values()}
+        self.assertIn("claude-opus-5-6", by_id["opus"].reported_as)
+        self.assertIn("claude-sonnet-5-6", by_id["sonnet"].reported_as)
+        self.assertFalse(by_id["gemini-helium-high"].enabled)
+        self.assertEqual(by_id["gemini-helium-high"].efforts, ("low", "medium", "high", "xhigh"))
+
     def test_switched_on_models_and_claude_alias_rule(self):
         by_id = {m.model_id: m for m in catalogue.load_catalogue().values()}
         self.assertTrue(by_id["gpt-6.3-astra"].enabled)

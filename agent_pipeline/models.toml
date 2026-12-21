@@ -80,6 +80,21 @@ usage_groups = ["gemini"]
 context_k = 1000
 cost = "plan"
 
+# agy listing (`agy models`, 2026-12-21): new, low to xhigh like neon. Default high
+# follows the agy rule. No context window or list price is given; context_k = 1000
+# copies the other gemini rows. enabled = false until a run measures it: an unpriced,
+# unmeasured row would otherwise outrank measured models in routing.
+[models."gemini-helium"]
+executor = "agy"
+model_id = "gemini-helium-high"
+efforts = ["low", "medium", "high", "xhigh"]
+default_effort = "high"
+account = "agy"
+usage_groups = ["gemini"]
+context_k = 1000
+cost = "plan"
+enabled = false
+
 # frontier reasoning
 [models."gemini-4-argon"]
 executor = "agy"
@@ -178,7 +193,7 @@ tags = { purpose = ["frontier"] }
 executor = "claude"
 model_id = "opus"
 family = "anthropic"   # the id names no vendor
-reported_as = ["claude-opus-5-5"]   # the full name a session transcript reports
+reported_as = ["claude-opus-5-5", "claude-opus-5-6"]   # the full name a session transcript reports
 efforts = ["low", "medium", "high", "xhigh", "max"]
 default_effort = "medium"
 account = "claude"
@@ -195,7 +210,7 @@ tags = { purpose = ["frontier", "coding"] }
 executor = "claude"
 model_id = "sonnet"
 family = "anthropic"   # the id names no vendor
-reported_as = ["claude-sonnet-5-5"]   # the full name a session transcript reports
+reported_as = ["claude-sonnet-5-5", "claude-sonnet-5-6"]   # the full name a session transcript reports
 efforts = ["low", "medium", "high", "xhigh", "max"]
 default_effort = "medium"
 account = "claude"

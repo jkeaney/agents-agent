@@ -1,5 +1,5 @@
 {
   "name": "agents-agent",
-  "version": "2.2.1",
+  "version": "2.2.2",
   "description": "Isolates each task in its own git worktree, runs headless workers, meters quota and usage, and records outcomes."
 }
