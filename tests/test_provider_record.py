@@ -30,11 +30,15 @@ class ProviderRecordTests(HermeticTestCase):
                 self.assertEqual(provider.stream_format, name)
                 self.assertEqual(provider.signals, executors.SIGNALS[name])
 
-    def _codex_argv(self, **env):
+    def _codex_argv(self, *, system_policy=None, **env):
         brief = Path(self.state_home) / "brief.md"
         brief.write_text("x")
         clean = {k: v for k, v in os.environ.items() if k != "AP_CODEX_SANDBOX"}
-        with mock.patch.dict(os.environ, {**clean, **env}, clear=True):
+        policy = self.config_home / "codex-sandbox"
+        if system_policy is not None:
+            policy.write_text(system_policy)
+        with mock.patch.object(executors, "CODEX_SANDBOX_FILE", policy), \
+                mock.patch.dict(os.environ, {**clean, **env}, clear=True):
             return executors.PROVIDERS["codex"].argv("m", brief, mock.Mock(), None, cwd=Path(self.state_home))
 
     def test_codex_sandbox_defaults_to_workspace_write(self):
@@ -47,6 +51,12 @@ class ProviderRecordTests(HermeticTestCase):
             with self.subTest(value=value):
                 argv = self._codex_argv(AP_CODEX_SANDBOX=value)
                 self.assertEqual(argv[argv.index("--sandbox") + 1], value)
+
+    def test_codex_sandbox_uses_system_policy_without_launcher_environment(self):
+        argv = self._codex_argv(system_policy="danger-full-access\n")
+        self.assertEqual(argv[argv.index("--sandbox") + 1], "danger-full-access")
+        argv = self._codex_argv(AP_CODEX_SANDBOX="workspace-write")
+        self.assertEqual(argv[argv.index("--sandbox") + 1], "workspace-write")
 
     def test_codex_sandbox_refusal_exits_2_before_a_worktree(self):
         tmp = tempfile.TemporaryDirectory()

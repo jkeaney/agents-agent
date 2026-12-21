@@ -22,10 +22,11 @@ reserve_for_orchestrator = true
 limits = { "5h" = 318 }
 
 [profiles.kimi]
-base_url = "https://api.kimi.com/coding/"
+base_url = "https://api.kimi.ai/coding/"
 key_env = "KIMI_API_KEY"
 key_as = "ANTHROPIC_API_KEY"
 model = "kimi-for-coding"
+small_model = "kimi-for-coding"
 max_concurrent = 1
 reader = "kimi"
 signals = { quota = '(?i)you.ve reached your 5-hour usage limit|weekly \(7-day\)|monthly usage limit', busy = '(?i)concurrent request limit|engine is currently overloaded' }

@@ -341,13 +341,23 @@ def scrub_env(env: dict[str, str], keep: Iterable[str] = ()) -> tuple[dict[str, 
 build_env = lambda spec, env, cfg: (dict(env), []) if not spec.scrub else scrub_env(env, (*spec.keep_env, *cfg.keep_env))
 _binary = lambda name: os.environ.get(f"AP_EXECUTOR_{name.upper()}") or name
 CODEX_SANDBOXES = ("workspace-write", "danger-full-access")
+CODEX_SANDBOX_FILE = Path("/etc/agents-agent/codex-sandbox")
 
 
 def codex_sandbox() -> str:
-    """`AP_CODEX_SANDBOX` (default `workspace-write`); the container recipe sets `danger-full-access`."""
-    value = os.environ.get("AP_CODEX_SANDBOX") or CODEX_SANDBOXES[0]
+    """Resolve the launcher override, system policy, or workspace-write default."""
+    source = "AP_CODEX_SANDBOX"
+    value = os.environ.get(source)
+    if not value:
+        source = str(CODEX_SANDBOX_FILE)
+        try:
+            value = CODEX_SANDBOX_FILE.read_text(encoding="utf-8").strip()
+        except FileNotFoundError:
+            return CODEX_SANDBOXES[0]
+        except (OSError, UnicodeError) as exc:
+            raise ValueError(f"Cannot read Codex sandbox policy at {source}") from exc
     if value not in CODEX_SANDBOXES:
-        raise ValueError(f"AP_CODEX_SANDBOX must be {CODEX_SANDBOXES[0]} or {CODEX_SANDBOXES[1]}, got {value!r}")
+        raise ValueError(f"{source} must be {CODEX_SANDBOXES[0]} or {CODEX_SANDBOXES[1]}")
     return value
 
 

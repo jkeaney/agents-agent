@@ -307,6 +307,7 @@ def _check_provider(m: Model, cfg, bin_cache: dict[str, bool]) -> tuple[bool, st
     if m.executor.startswith(PROFILE_PREFIX):
         if (prof := profiles.get(m.executor[len(PROFILE_PREFIX):])) is None:
             return False, "profile not configured", m.account
+        if prof.models and m.model_id not in prof.models: return False, "model not allowed by provider profile", prof.account
         if profile_key_missing(prof): return False, "profile API key missing", prof.account
         base, account = "claude", prof.account
     else:

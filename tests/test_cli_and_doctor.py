@@ -1173,7 +1173,8 @@ class CliAndDoctorTests(HermeticTestCase):
         from agent_pipeline.commands import doctor as d
         dev = (lambda p: devices(str(p))) if devices else (lambda p: 1)
         rows = providers if providers is not None else [{"executor": "codex", "status": "ok", "action": "x", "ok": True}]
-        with mock.patch.object(d, "_in_container", return_value=container), \
+        with mock.patch.object(d.executors, "CODEX_SANDBOX_FILE", self.config_home / "codex-sandbox"), \
+                mock.patch.object(d, "_in_container", return_value=container), \
                 mock.patch.object(d, "_device", side_effect=dev), \
                 mock.patch.object(d, "_userns_blocked", return_value=blocked) as ub, \
                 mock.patch.object(d, "check_providers", return_value=rows), \

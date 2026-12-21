@@ -594,100 +594,92 @@ price_source = "models.dev"
 price_fetched = "2026-11-21"
 tags = { purpose = ["fast", "cheap"] }
 
-# Kimi effort levels and defaults use the AP-226 values.
+# Kimi Code models share the plan's code quota. Token API prices are separate.
 # https://www.kimi.com/code/docs/en/kimi-code/models.html
-# Kimi flagship; display "K3.1 Pro"; 256K on Plus, 1M on Pro with the [1m] id suffix
-[models."k3.1-pro"]
-executor = "claude-kimi"
-model_id = "k3.1-pro"
-family = "moonshot"   # the id names no vendor
-# price cited 2026-11-22: https://www.cloudzero.com/blog/kimi-api-pricing/
-price = { input = 2.00, output = 10.00 }
-price_source = "cited"
-price_fetched = "2026-11-22"
-efforts = ["low", "high", "max"]
-default_effort = "high"
-account = "claude-kimi"
-usage_groups = ["code"]
-context_k = 256
-cost = "plan"
-tags = { purpose = ["frontier", "coding"] }
-
-# High-speed k3.1-pro; display "K3.1 Pro Highspeed 2x Usage Cost"; uses double plan usage; 1M on Pro and above
-[models."k3.1-pro-highspeed"]
-executor = "claude-kimi"
-model_id = "k3.1-pro-highspeed"
-family = "moonshot"   # the id names no vendor
-# price cited 2026-11-22: https://www.cloudzero.com/blog/kimi-api-pricing/
-price = { input = 2.00, output = 10.00 }
-price_source = "cited"
-price_fetched = "2026-11-22"
-efforts = ["low", "high", "max"]
-default_effort = "high"
-account = "claude-kimi"
-usage_groups = ["code"]
-context_k = 1000
-cost = "plan"
-tags = { purpose = ["coding", "fast"] }
-
-# Previous Kimi generation; display "K3"; 256K, 1M on Pro and above
-[models.k3]
-executor = "claude-kimi"
-model_id = "k3"
-family = "moonshot"   # the id names no vendor
-# price cited 2026-11-22: https://www.cloudzero.com/blog/kimi-api-pricing/
-price = { input = 3.00, output = 15.00, cache_read = 0.30, cache_write = 3.00 }
-price_source = "cited"
-price_fetched = "2026-11-22"
-efforts = ["low", "high", "max"]
-default_effort = "high"
-account = "claude-kimi"
-usage_groups = ["code"]
-context_k = 256
-cost = "plan"
-tags = { purpose = ["coding"] }
-
-# Kimi's coding-plan default; display "K2.8 Preview" (a preview); 1M context
+# Base IDs use the context limits advertised by the Claude-compatible listing.
 [models."kimi-for-coding"]
 executor = "claude-kimi"
 model_id = "kimi-for-coding"
-# No list price is published. The router estimates from the tier.
+family = "moonshot"
+efforts = ["low", "high", "max"]
+default_effort = "low"  # AA default for routine work; Kimi's default is max
+account = "claude-kimi"
+usage_groups = ["code"]
+context_k = 1000
+limits = { context = 1048576 }
+cost = "plan"
+tags = { facts = ["vision", "video", "reasoning", "tools", "long-context"], purpose = ["coding"] }
+
+# K3.1 Pro is the flagship. The base ID is available with a 256K context cap.
+[models."k3.1-pro"]
+executor = "claude-kimi"
+model_id = "k3.1-pro"
+family = "moonshot"
+efforts = ["low", "high", "max"]
+default_effort = "high"
+account = "claude-kimi"
+usage_groups = ["code"]
+context_k = 256
+limits = { context = 262144 }
+cost = "plan"
+enabled = false
+tags = { facts = ["vision", "video", "reasoning", "tools"], purpose = ["frontier", "coding"] }
+
+# Same flagship capabilities with faster output and about 2x plan quota usage.
+[models."k3.1-pro-highspeed"]
+executor = "claude-kimi"
+model_id = "k3.1-pro-highspeed"
+family = "moonshot"
 efforts = ["low", "high", "max"]
 default_effort = "high"
 account = "claude-kimi"
 usage_groups = ["code"]
 context_k = 1000
+limits = { context = 1048576 }
 cost = "plan"
-tags = { purpose = ["coding"] }
+enabled = false
+tags = { facts = ["vision", "video", "reasoning", "tools", "long-context"], purpose = ["frontier", "coding", "fast"] }
 
-# Display "K2.7 Code Highspeed"; 256K context, no dynamic tools.
-# The vendor docs describe fixed effort for this disabled row; the API metadata is unverified.
-[models."kimi-for-coding-highspeed"]
+# Previous flagship. Kimi has announced retirement; the ID is still listed.
+[models.k3]
 executor = "claude-kimi"
-model_id = "kimi-for-coding-highspeed"
+model_id = "k3"
+family = "moonshot"
 efforts = ["low", "high", "max"]
 default_effort = "high"
 account = "claude-kimi"
 usage_groups = ["code"]
 context_k = 256
+limits = { context = 262144 }
 cost = "plan"
 enabled = false
-tags = { purpose = ["fast", "coding"] }
+tags = { facts = ["vision", "video", "reasoning", "tools"], purpose = ["coding"] }
 
-# Display "K3-256k"; 256K context
+# K3 256K is also scheduled for retirement.
 [models."k3-256k"]
 executor = "claude-kimi"
 model_id = "k3-256k"
-family = "moonshot"   # the id names no vendor
-# price cited 2026-11-22: https://www.cloudzero.com/blog/kimi-api-pricing/
-price = { input = 3.00, output = 15.00, cache_read = 0.30, cache_write = 3.00 }
-price_source = "cited"
-price_fetched = "2026-11-22"
+family = "moonshot"
 efforts = ["low", "high", "max"]
 default_effort = "high"
 account = "claude-kimi"
 usage_groups = ["code"]
 context_k = 256
+limits = { context = 262144 }
 cost = "plan"
 enabled = false
-tags = { purpose = ["coding"] }
+tags = { facts = ["vision", "reasoning", "tools"], purpose = ["coding"] }
+
+# K2.7 Code Highspeed has fixed thinking effort and no dynamic tools.
+[models."kimi-for-coding-highspeed"]
+executor = "claude-kimi"
+model_id = "kimi-for-coding-highspeed"
+family = "moonshot"
+takes_effort_flag = false
+account = "claude-kimi"
+usage_groups = ["code"]
+context_k = 256
+limits = { context = 262144 }
+cost = "plan"
+enabled = false
+tags = { facts = ["vision", "video", "reasoning"], purpose = ["coding", "fast"] }

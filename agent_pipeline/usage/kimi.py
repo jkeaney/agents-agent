@@ -32,7 +32,10 @@ def read_kimi_usage(account, *, context=None, _get=_get):
     cfg = (context or {}).get("config")
     p = next((p for p in getattr(cfg, "profiles", {}).values() if p.account == account and p.reader == "kimi"), None)
     if not (key := os.environ.get(p.key_env) if p else None): return []
-    try: status, body = _get(p.base_url.rstrip("/") + "/v1/usages", headers={"Authorization": "Bearer " + key}, timeout=KIMI_PROBE_TIMEOUT_S)
+    try:
+        status, body = _get(p.base_url.rstrip("/") + "/v1/usages",
+                            headers={"User-Agent": "agent-pipeline", "Authorization": "Bearer " + key},
+                            timeout=KIMI_PROBE_TIMEOUT_S)
     except HTTPError as exc: logger.warning("Kimi usage probe: HTTP %s", exc.code if type(exc.code) is int and 100 <= exc.code <= 599 else "error"); return []
     except (TimeoutError, socket.timeout): logger.warning("Kimi usage probe: timeout"); return []
     except URLError as exc:

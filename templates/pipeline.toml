@@ -71,15 +71,13 @@
 # reserve_at = 0.8
 
 # [profiles.kimi]
-# base_url = "https://api.kimi.com/coding/"
+# Global Kimi Code endpoint. Use https://api.kimi.com/coding/ for China accounts.
+# base_url = "https://api.kimi.ai/coding/"
 # key_env = "KIMI_API_KEY"
 # key_as = "ANTHROPIC_API_KEY"
 # model = "kimi-for-coding"
 # account = "claude-kimi"
-# models = ["kimi-for-coding"]
 # small_model = "kimi-for-coding"
-# context_tokens = 256000
-# effort = "medium"
 # max_concurrent = 1
 # signals = {}
 # reader = "kimi"

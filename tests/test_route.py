@@ -94,6 +94,30 @@ class RouteTests(HermeticTestCase):
                 if enabled == '[]':
                     self.assertEqual(rec.model, "")
 
+    def test_kimi_routes_routine_work_and_refuses_disallowed_profile_models(self):
+        profile = (
+            '[accounts]\nenabled = ["claude-kimi"]\n'
+            '[profiles.kimi]\nbase_url = "https://api.kimi.ai/coding/"\n'
+            'key_env = "KIMI_API_KEY"\nkey_as = "ANTHROPIC_API_KEY"\nmodel = "kimi-for-coding"\n'
+            'models = ["kimi-for-coding"]\n'
+        )
+        self._write_cfg(profile)
+        with mock.patch.dict(os.environ, {"KIMI_API_KEY": "test"}):
+            rec = route.recommend(self.repo, load_config(self.repo), task_class="small")
+        self.assertEqual((rec.model, rec.effort), ("kimi-for-coding", "low"))
+
+        self._write_cfg(profile + '[models]\nenabled = ["k3.1-pro"]\n')
+        with mock.patch.dict(os.environ, {"KIMI_API_KEY": "test"}):
+            rec = route.recommend(self.repo, load_config(self.repo), task_class="large")
+        by_key = {row["model"]: row for row in rec.candidates}
+        self.assertEqual(by_key["k3.1-pro"]["reason"], "model not allowed by provider profile")
+        err = io.StringIO()
+        with contextlib.redirect_stderr(err):
+            code = cli.main(["--repo", str(self.repo), "run", "--model", "k3.1-pro", "Write a fixture"])
+        self.assertEqual(code, 2)
+        self.assertIn("k3.1-pro is not allowed by [profiles.kimi].models", err.getvalue())
+        self.assertEqual(state.list_runs(self.repo), [])
+
     def test_metered_models_require_boolean_opt_in_or_matching_allowlist(self):
         (self.config_home / "models.toml").write_text(
             '[models.opus]\ncost = "api"\n'
@@ -709,7 +733,7 @@ class RouteTests(HermeticTestCase):
         m = 1_000_000
         cases = (  # Absent cache rates derive from the input rate, as in routing (cache_read 0.1x, cache_write 1.25x).
             ("gemini-4-neon", "agy", {"input": m, "output": m, "cache_read": m, "cache_write": m}, 21.9),
-            ("k3.1-pro", "claude-kimi", {"input": m, "output": 0, "cache_read": 2 * m, "cache_write": m}, 4.9),
+            ("qwen4-max", "qwen", {"input": m, "output": 0, "cache_read": 2 * m, "cache_write": m}, 3.525),
             ("sonnet", "claude", {"input": m, "output": 0, "cache_read": 0, "cache_write": m}, 4.5),
         )
         for key, executor, usage, expected in cases:
@@ -849,7 +873,7 @@ class RouteTests(HermeticTestCase):
         self.assertEqual((rec.model, rec.effort, rec.exploratory), ("haiku", "medium", False))
         # Digest of the full Recommendation (all candidates), including agy Claude routes.
         digest = hashlib.sha256(json.dumps(rec.to_dict(), sort_keys=True).encode()).hexdigest()
-        self.assertEqual(digest, "6970748bbefa2a53da905ffbdb24342e6987a5323bbedd52c9ce29dacfe621c2")
+        self.assertEqual(digest, "3908052131ea8dc8e8ec7ff7420865831b7bed352d058c09a8a61dca68b26eaf")
 
     def test_recommend_flags_orchestrator_account_and_appends_quota_suffix(self):
         self._write_cfg('[accounts]\nenabled = ["claude"]\n[roles]\norchestrator = "claude"\n')

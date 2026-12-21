@@ -62,7 +62,8 @@ assert 'agent_pipeline.usage.kimi' not in sys.modules
                 get = mock.Mock(return_value=(200, FIXTURE.read_bytes()))
                 read_kimi_usage("claude-kimi", context=self.context(base), _get=get)
                 get.assert_called_once_with("https://example.test/coding/v1/usages",
-                                            headers={"Authorization": "Bearer secret"}, timeout=KIMI_PROBE_TIMEOUT_S)
+                                            headers={"User-Agent": "agent-pipeline", "Authorization": "Bearer secret"},
+                                            timeout=KIMI_PROBE_TIMEOUT_S)
 
     def test_no_key_no_reading(self):
         from agent_pipeline.usage.kimi import read_kimi_usage

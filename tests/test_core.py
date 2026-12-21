@@ -157,7 +157,8 @@ class CoreModulesTests(HermeticTestCase):
         brief = self.repo / "brief.md"
         brief.write_text("hello")
         self.assertIn("stream-json", executors.EXECUTORS["claude"].argv("sonnet", brief, cfg, "high", cwd=self.repo))
-        self.assertIn("workspace-write", executors.EXECUTORS["codex"].argv("gpt-5", brief, cfg, "medium", cwd=self.repo))
+        with mock.patch.object(executors, "CODEX_SANDBOX_FILE", self.config_home / "codex-sandbox"):
+            self.assertIn("workspace-write", executors.EXECUTORS["codex"].argv("gpt-5", brief, cfg, "medium", cwd=self.repo))
         self.assertIn("accept-edits", executors.EXECUTORS["agy"].argv("gemini-4-neon", brief, cfg, "low", cwd=self.repo))
         self.assertIn("yolo", executors.EXECUTORS["qwen"].argv("qwen4-max", brief, cfg, None, cwd=self.repo))
 

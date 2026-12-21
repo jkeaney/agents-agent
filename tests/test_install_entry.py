@@ -147,12 +147,14 @@ class DevcontainerTemplateTests(HermeticTestCase):
     def test_template_contents(self):
         text = (ROOT / 'templates/devcontainer.json').read_text()
         data = json.loads(text)
-        self.assertIn('pipx install git+https://github.com/jkeaney/agents-agent.git@v2.2.0', data['postCreateCommand'])
+        self.assertIn('pipx install git+https://github.com/jkeaney/agents-agent.git@v2.2.1', data['postCreateCommand'])
+        self.assertIn('echo danger-full-access | sudo tee /etc/agents-agent/codex-sandbox',
+                      data['postCreateCommand'])
         self.assertNotIn('/opt/agent-pipeline', text)
         self.assertNotIn('jkeaney/agent-pipeline', text)
         for volume in ('claude-config', 'codex-config', 'qwen-config', 'gemini-config', 'ap-state', 'ap-config'):
             self.assertTrue(any(m.startswith(f'source={volume},') for m in data['mounts']), volume)
-        for name in ('AP_STATE_HOME', 'AP_CONFIG_HOME', 'AP_WORKTREE_ROOT', 'AP_CODEX_SANDBOX'):
+        for name in ('AP_STATE_HOME', 'AP_CONFIG_HOME', 'AP_WORKTREE_ROOT'):
             self.assertIn(name, data['containerEnv'])
         self.assertNotRegex(text, r'(\$\{localEnv:HOME\}|~)/dev/|dev/(tools|agent-pipeline)')
         self.assertFalse([m for m in data['mounts'] if 'type=bind' in m])
@@ -170,7 +172,7 @@ class DevcontainerTemplateTests(HermeticTestCase):
 
     def test_devcontainer_guide_uses_pinned_agents_agent_install(self):
         guide = (ROOT / 'references/devcontainer.md').read_text()
-        self.assertIn('git+https://github.com/jkeaney/agents-agent.git@v2.2.0', guide)
+        self.assertIn('git+https://github.com/jkeaney/agents-agent.git@v2.2.1', guide)
         self.assertNotIn('git+https://github.com/jkeaney/agent-pipeline', guide)
         self.assertIn('claude plugin marketplace add jkeaney/agents-agent', guide)
         self.assertNotIn('marketplace add jkeaney/agent-pipeline', guide)
@@ -458,7 +460,7 @@ class PublicDocsTests(HermeticTestCase):
 
     def test_release_wording_does_not_claim_publication(self):
         combined = '\n'.join(self.text(r) for r in ('README.md', 'docs/install-and-update.md', 'docs/release-process.md'))
-        self.assertIn('pipx install git+https://github.com/jkeaney/agents-agent.git@v2.2.0', combined)
+        self.assertIn('pipx install git+https://github.com/jkeaney/agents-agent.git@v2.2.1', combined)
         self.assertRegex(combined, r'not (created or )?published')
         release = self.text('docs/release-process.md')
         self.assertIn('only the pushed tag does', release)

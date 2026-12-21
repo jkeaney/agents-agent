@@ -7,7 +7,7 @@ from pathlib import Path
 
 from .. import state, supervisor, worktree
 from ..config import CLASS_DEADLINES, Config, ConfigError, normalize_task_class
-from ..executors import codex_sandbox, default_effort_for, spec_for
+from ..executors import PROFILE_PREFIX, codex_sandbox, default_effort_for, spec_for
 from ..scoring.log import read_log
 from ..selection.catalogue import load_catalogue, model_family
 from ..selection.route import NON_MODEL_CAUSES, automatic_effort, is_review_item
@@ -90,6 +90,7 @@ def _resolve_model(repo: Path, cfg: Config, model_arg: str | None, effort_arg: s
     if chosen is None: raise ConfigError(f"unknown model {model_arg!r}")
     spec = spec_for(chosen.executor, cfg)
     eff = effort_arg or rec_effort or chosen.default_effort or default_effort_for(chosen.executor)
+    if spec.profile and not chosen.takes_effort_flag: eff = "none"
     if eff == "default": eff = default_effort_for(chosen.executor)
     return chosen.executor, chosen.model_id, (spec.account if spec.profile else chosen.account), (eff if effort_arg and effort_arg != "default" else automatic_effort(eff)), explore, basis, route_reason
 
@@ -259,6 +260,10 @@ def run(args) -> int:
                 else:
                     route_reason = route_prefix + (route_reason or "")
         except (KeyError, ConfigError, ValueError) as exc: return _fail(str(exc), 2)
+
+        profile = cfg.profiles.get(executor[len(PROFILE_PREFIX):]) if executor.startswith(PROFILE_PREFIX) else None
+        if profile and profile.models and model_id not in profile.models:
+            return _fail(f"{model_id} is not allowed by [profiles.{profile.name}].models", 2)
 
         run_id = f"run-{time.strftime('%Y%m%d-%H%M%S')}-{uuid.uuid4().hex[:6]}"
         brief_path = state_dir(repo, create=False) / "briefs" / f"{run_id}.md"

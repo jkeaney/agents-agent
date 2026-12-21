@@ -10,7 +10,7 @@ Agents Agent (`aa`) drives headless executor CLIs. Run `aa doctor` at session st
 | Agy (Gemini) | `agy` | on | **Verified** | Install `agy`; run `agy login` (or `agy` → `/login`). `agy login --status` confirms. |
 | Codex | `codex` | opt-in | **Verified** | Install Codex CLI; run `codex login` (`codex login status` confirms). Add `codex` to `[accounts] enabled`. |
 | Qwen | `qwen` | on | **Experimental** | Install Qwen Code; run `qwen` → `/auth` in an interactive terminal (subscription). No read-only login check; no usage meter; pauses on refusal. Not verified in a live container run. |
-| Kimi | `claude-kimi` | opt-in | **Experimental** | Uses `claude` CLI with Kimi Code endpoint (`base_url = "https://api.kimi.com/coding/"`, `key_env = "KIMI_API_KEY"`, `key_as = "ANTHROPIC_API_KEY"`, `reader = "kimi"`). Requires `sk-kim*` Kimi Code key (not `sk-ms-*`). Usage meter limitation: see [Usage readings](#usage-readings). |
+| Kimi | `claude-kimi` | opt-in | **Experimental** | Uses Claude Code and a Kimi Code API key. See [Kimi Code setup](#kimi-code) and [Usage readings](#usage-readings). |
 
 **Verified** means login probe, usage/quota handling, and live worker runs were exercised end to end (Codex: run `run-20261216-010931-629f51`, `codex/gpt-6-luna`, 2026-12-16). **Experimental** means supported in code but not verified end to end.
 
@@ -48,7 +48,7 @@ Enable the executor in `[accounts]` and add its model rows to the catalogue as u
 |---|---|---|
 | `CLI not found` / `missing` | Binary not on `PATH` | Install CLI or add its bin dir to `~/.zshenv` / `~/.bashrc`. |
 | `not logged in` | Expired or missing CLI auth | Re-run `/login`, `/auth`, or `codex login`. |
-| `401` / `key rejected` on Kimi | Wrong key (`sk-ms-*`) or host | Use a `sk-kim*` Kimi Code key and `https://api.kimi.com/coding/`. |
+| `401` / `key rejected` on Kimi | Wrong key (`sk-ms-*`) or host | Use a Kimi Code key with the endpoint for your account region. |
 | `key_env` missing/empty | Not exported in `aa`'s shell | Export in `~/.zshenv` / `~/.bashrc` and restart shell. |
 | `You've hit your limit` | Quota window exhausted | `aa` pauses that account until reset; route to another enabled model. |
 
@@ -57,7 +57,22 @@ Enable the executor in `[accounts]` and add its model rows to the catalogue as u
 Verified 2026-12-16 from inside the dev container.
 
 - **Claude**: install: dev container feature (preinstalled). Config directory: `$CLAUDE_CONFIG_DIR` (default `~/.claude`). Headless login: `claude auth login` (`--claudeai`, `--console`, `--sso`, `--email <email>`) prints an OAuth URL to open in a browser; or run `claude` → `/login`. `claude auth status` (`--json` / `--text`) confirms. Verified as orchestrator, worker, and cross-family reviewer.
-- **Codex**: install: `npm install -g @openai/codex`. Config directory: `$CODEX_HOME` (default `~/.codex`). Headless login: `codex login --device-auth` (device-code flow), or `printenv OPENAI_API_KEY | codex login --with-api-key` (`--with-access-token` also exists). `codex login status` confirms. Sandbox: `AP_CODEX_SANDBOX` is `workspace-write` (default) or `danger-full-access`; the container recipe sets the latter because `bwrap` cannot start under Docker's seccomp profile. Doctor probe, quota reader, and a live worker run (`codex/gpt-6-luna`, `AP_CODEX_SANDBOX=danger-full-access`, run `run-20261216-010931-629f51`) verified.
+- **Codex**: install: `npm install -g @openai/codex`. Config directory: `$CODEX_HOME` (default `~/.codex`). Headless login: `codex login --device-auth` (device-code flow), or `printenv OPENAI_API_KEY | codex login --with-api-key` (`--with-access-token` also exists). `codex login status` confirms. See [Codex sandbox setup](devcontainer.md#codex-sandbox) for dedicated containers. Doctor probe, quota reader, and a live worker run (`codex/gpt-6-luna`, `AP_CODEX_SANDBOX=danger-full-access`, run `run-20261216-010931-629f51`) verified.
 - **Qwen** (Experimental): install: `npm install -g @qwen-code/qwen-code`. Config directory: `~/.qwen`. Headless login: none. `qwen auth` is removed; run `qwen` in an interactive terminal and complete `/auth`, or set `--openai-api-key` / `--auth-type` through Qwen settings. No read-only login check (`aa doctor` reports `unknown (no read-only login check)`). Not exercised in a live authenticated container run.
 - **Agy**: install: `curl -fsSL https://antigravity.google/cli/install.sh | bash` (installs to `~/.local/bin/agy`; add that directory to `PATH`). Config directory: `~/.gemini/antigravity-cli`. Headless login: `agy login --no-browser` (prints a URL and code); `agy login --status` exits 0 when signed in. Verified as worker and cross-family reviewer.
-- **Kimi (`claude-kimi`)** (Experimental): install: none (uses the `claude` CLI). Config directory: none; the key is the `KIMI_API_KEY` environment variable. Headless login: n/a. See the meter limitation under [Usage readings](#usage-readings).
+### Kimi Code
+
+Create an API key in the [Kimi Code console](https://www.kimi.ai/code/console) with an active Kimi Code membership. AA uses the key through Claude Code. Set `KIMI_API_KEY` in the environment that starts `aa`. In the AA container, store the assignment in [`$AP_CONFIG_HOME/keys.env`](devcontainer.md#keys) and load it in the shell that launches the driver.
+
+Enable `claude-kimi` in `[accounts].enabled` and add the `[profiles.kimi]` block from the [config template](../templates/pipeline.toml). Match the Anthropic-compatible URL to your account region. Kimi documents `https://api.kimi.ai/coding/` for global accounts and `https://api.kimi.com/coding/` for China. [Kimi Code setup](https://www.kimi.com/code/docs/en/third-party-tools/claude-code.html) · [Regional endpoints](https://www.kimi.com/code/docs/en/kimi-code/faq.html)
+
+AA defaults to `kimi-for-coding` (K2.8 Preview) at low effort for routine work. The K3.1 flagships, the high-speed variants and the retiring K3 IDs require a named model or an explicit project opt-in under `[models].enabled`. K3.1 Pro Highspeed uses about twice the quota of standard K3.1 Pro. A profile with a `models` allowlist must include every Kimi model you intend to dispatch. [Kimi Code model configuration](https://www.kimi.com/code/docs/en/kimi-code/models.html)
+
+Run `aa doctor --json` for the credential probe. Then, in a disposable Git repo configured for the profile, run:
+
+```sh
+aa run --model claude-kimi/k3.1-pro --new-file kimi-smoke.txt 'Write KIMI_OK to kimi-smoke.txt. Change only that file.'
+aa wait <run_id>
+```
+
+Check that the worker snapshot contains `kimi-smoke.txt` with `KIMI_OK`. This exercises the same launch path as a normal AA task. See [Usage readings](#usage-readings) for the quota meter limitation.

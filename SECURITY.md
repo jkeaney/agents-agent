@@ -2,7 +2,7 @@
 
 ## Autonomous Worker Execution
 
-Workers launched by `aa run` execute headless coding CLIs with autonomous permission flags, for example Claude Code `--permission-mode bypassPermissions`, Qwen `--approval-mode yolo`, and Codex with `AP_CODEX_SANDBOX=danger-full-access` inside dev containers (`workspace-write` on hosts). A worker can run arbitrary commands, including your project's test gates and hooks.
+Workers launched by `aa run` execute headless coding CLIs with autonomous permission flags, for example Claude Code `--permission-mode bypassPermissions`, Qwen `--approval-mode yolo`, and Codex with `danger-full-access` in the dedicated AA dev container (`workspace-write` by default elsewhere). A worker can run arbitrary commands, including your project's test gates and hooks.
 
 Never point untrusted prompts, or untrusted repositories with malicious test gates or hooks, at an unisolated host environment.
 

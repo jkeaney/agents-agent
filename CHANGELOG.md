@@ -1,5 +1,13 @@
 # Changelog
 
+## [2.2.1]
+
+- The AA dev container stores its Codex sandbox policy inside the container. Headless launchers pick up that policy even when they omit `AP_CODEX_SANDBOX`. The environment override still takes precedence.
+- When a Claude profile key is missing, `aa wait` names the environment variable to set. The Kimi setup guide covers account credentials, regional endpoints and a worker smoke test.
+- Kimi Code defaults to K2.8 Preview at low effort. Flagship, high-speed and retiring Kimi models require an explicit opt-in or pin. All six entries carry the Moonshot family, the shared code quota pool and their advertised capabilities. AA refuses profile-disallowed model IDs before dispatch so a pin cannot silently run the profile default.
+- The Kimi usage reader sends AA's user agent, which the global endpoint accepted. The Kimi Code console remains the reference for the allowance.
+- Verified live Codex and Kimi worker snapshots in the dev container. Codex ran without `AP_CODEX_SANDBOX` in its launch environment. Kimi completed both an explicit K3.1 Pro run and an automatically routed K2.8 Preview run at low effort.
+
 ## [2.2.0]
 
 Feature release: the driver sees a live quota meter with per-pool availability, every retry and driver-account pick explains itself, `aa wait` leads with the worker's own result and says which run events were refused and why, review independence is judged by model family, agy's separate third-party Claude allowance is routable, and Codex driver tokens are booked per turn. This is a local candidate; it has not been tagged, pushed or published.

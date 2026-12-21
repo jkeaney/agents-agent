@@ -283,9 +283,16 @@ def _userns_blocked() -> bool:
 
 def _mark_codex_sandbox(providers: list[dict]) -> None:
     row = next((p for p in providers if p["executor"] == "codex"), None)
-    if row is None or os.environ.get("AP_CODEX_SANDBOX") == "danger-full-access" or not _userns_blocked(): return
+    if row is None: return
+    try:
+        sandbox = executors.codex_sandbox()
+    except ValueError as exc:
+        row.update(status="invalid sandbox policy", ok=False, action=str(exc))
+        return
+    if sandbox == "danger-full-access" or not _userns_blocked(): return
     row.update(status="sandbox unavailable", ok=False,
-               action=f"Codex cannot start its sandbox in this container; see {PROVIDERS_DOC}.")
+               action=f"Codex cannot start its sandbox in this container. "
+                      f"For dedicated AA containers, see the sandbox setup in {PROVIDERS_DOC}.")
 
 
 def scan_candidate_backlogs(repo: Path) -> list[str]:

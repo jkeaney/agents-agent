@@ -661,7 +661,9 @@ class _Run:
         rec.account = rec.account or spec.account
         if env is None:
             rec.state, rec.outcome, rec.ended = "exited", "auth", self.clock.now()
-            _settle(repo, rec, "end", ended=rec.ended, missing_env=spec.profile.key_env); return
+            rec.report = f"Set {spec.profile.key_env} in the environment that launches aa, then retry."
+            _settle(repo, rec, "end", ended=rec.ended, missing_env=spec.profile.key_env)
+            return
         if rec.executor == "claude" or spec.profile: env.pop("CLAUDE_CODE_EFFORT_LEVEL", None)
         queue_wait = None
         stderr_path = _runs_dir(repo) / f"{rec.run_id}.stderr"

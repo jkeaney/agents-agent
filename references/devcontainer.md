@@ -2,7 +2,7 @@
 
 ## Layout
 
-Each project lives in a host folder `<project>/{main,worktrees,notes}`; open `main` in the container. The container mounts the parent `<project>` folder at `/workspaces/<project>`. `postCreateCommand` installs aa with `pipx install git+https://github.com/jkeaney/agents-agent.git@v2.2.0`, so no host clone of agents-agent is needed.
+Each project lives in a host folder `<project>/{main,worktrees,notes}`; open `main` in the container. The container mounts the parent `<project>` folder at `/workspaces/<project>`. `postCreateCommand` installs aa with `pipx install git+https://github.com/jkeaney/agents-agent.git@v2.2.1`, so no host clone of agents-agent is needed.
 
 ## One-time host setup
 
@@ -29,7 +29,7 @@ claude plugin install agents-agent@agents-agent
 claude plugin list
 ```
 
-Use a new shell (or `unset CLAUDE_CONFIG_DIR`, then re-source the container's value `/home/vscode/.claude`) to return to the shared configuration. The template pins the release tag `v2.2.0`.
+Use a new shell (or `unset CLAUDE_CONFIG_DIR`, then re-source the container's value `/home/vscode/.claude`) to return to the shared configuration. The template pins the release tag `v2.2.1`.
 
 ### Optional: shared setup
 
@@ -46,7 +46,7 @@ Use GitHub, not a folder: the `claude-config` volume, and so the marketplace set
 
 ## Keys
 
-Put provider keys (for example `KIMI_API_KEY=...`) in `$AP_CONFIG_HOME/keys.env`, mode 600, on the `ap-config` volume. Shells source it. Never put keys in the repo or in `remoteEnv`.
+Put provider keys (for example `KIMI_API_KEY=...`) in `$AP_CONFIG_HOME/keys.env`, mode 600, on the `ap-config` volume. Every project container on the same Docker host that mounts `ap-config` uses that file. The template loads it in new interactive shells. For a headless launcher, source the file with export enabled before starting AA. Never put keys in the repo or in `remoteEnv`.
 
 ```sh
 chmod 600 "$AP_CONFIG_HOME/keys.env"
@@ -61,11 +61,21 @@ chmod 600 "$AP_CONFIG_HOME/keys.env"
 
 ## Updating aa
 
-A rebuild reinstalls the pinned tag `v2.2.0`. Without a rebuild, run `pipx install --force git+https://github.com/jkeaney/agents-agent.git@v2.2.0` (`pipx upgrade` stays on the pinned tag; change the `@v2.2.0` pin in the template to move to a newer release).
+A rebuild reinstalls the pinned tag `v2.2.1`. Without a rebuild, run `pipx install --force git+https://github.com/jkeaney/agents-agent.git@v2.2.1` (`pipx upgrade` stays on the pinned tag; change the `@v2.2.1` pin in the template to move to a newer release).
+
+## Codex sandbox
+
+AA's container recipes set `danger-full-access` in `/etc/agents-agent/codex-sandbox` so headless launches use the container boundary even when they lack the terminal environment. This setting is for a dedicated container with scoped mounts. Docker can block the user namespaces that Codex's `workspace-write` mode needs. AA uses `workspace-write` by default on machines without the policy file, and `AP_CODEX_SANDBOX` takes precedence when set.
+
+Rebuild with the new recipe or run the following once **inside** an existing dedicated AA container:
+
+```sh
+sudo install -d -m 0755 /etc/agents-agent
+echo danger-full-access | sudo tee /etc/agents-agent/codex-sandbox >/dev/null
+```
 
 ## Known limits
 
-- Codex workers run with `AP_CODEX_SANDBOX=danger-full-access` because Docker's default seccomp profile blocks Codex's own sandbox, so the container is then the only boundary for Codex workers, as it already is for Claude (`bypassPermissions`) and Qwen (`yolo`) workers.
 - AP-965: runs interrupted by a rebuild are recognised only through the stable `--hostname`; recovery is not complete.
 - The repo's own `.devcontainer` is for developing agents-agent itself: it mounts `${localWorkspaceFolder}` read-only at `/opt/agent-pipeline` and runs `pip install -e .`, so `aa` there is the working tree. Project containers use the `pipx` install instead.
 - AP-958 ran the checklist in ap's own container; the second-project-container check was skipped.
